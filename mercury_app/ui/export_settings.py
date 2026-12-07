@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-from mercury_app.core.export_settings import AppSettings, EXPORT_FORMATS
+from mercury_app.core.export_settings import AppSettings, EXPORT_FORMATS, EXPORT_SECTIONS
 
 CONTACT_EMAIL = "kuailelong101@163.com"
 
@@ -61,6 +61,15 @@ class AppSettingsDialog(QtWidgets.QDialog):
         directory_row.addWidget(self.directory_edit, 1)
         directory_row.addWidget(browse)
         export_form.addRow("默认导出文件夹", directory_row)
+        sections = QtWidgets.QGridLayout()
+        self.section_checks = {}
+        for index, (key, title) in enumerate(EXPORT_SECTIONS.items()):
+            check = QtWidgets.QCheckBox(title)
+            check.setChecked(getattr(current, f"export_{key}"))
+            self.section_checks[key] = check
+            sections.addWidget(check, index // 3, index % 3)
+        self.section_checks["core"].setToolTip("包含岩心分析表，以及半径矩法、Φ 矩法、渗透率贡献、正态概率法四张统计表和对应的图。")
+        export_form.addRow("导出时包含", sections)
         layout.addWidget(export_box)
 
         display_box = QtWidgets.QGroupBox("结果显示")
@@ -72,6 +81,38 @@ class AppSettingsDialog(QtWidgets.QDialog):
         self.orientation_combo.setToolTip("控制孔结构结果表和 Excel 分析表的行列方向。")
         display_form.addRow("结果表方向", self.orientation_combo)
         layout.addWidget(display_box)
+
+        rock_box = QtWidgets.QGroupBox("岩心分析默认参数")
+        rock_form = QtWidgets.QGridLayout(rock_box)
+        rock_form.setColumnStretch(1, 1)
+        self.rock_check = QtWidgets.QCheckBox("导入文件时采用下列参数，替代文件内的接触角和表面张力")
+        self.rock_check.setChecked(current.rock_parameters_enabled)
+        self.rock_check.setToolTip(
+            "岩心毛管压力行业常用接触角 140°、表面张力 480 dynes/cm，即 Pc(MPa)·r(μm) = 0.735。\n"
+            "勾选后对之后导入的文件生效，并在下次打开软件时继续使用；\n"
+            "已导入的样品可在样品列表中修改接触角和表面张力。")
+        rock_form.addWidget(self.rock_check, 0, 0, 1, 3)
+        self.rock_angle_spin = QtWidgets.QDoubleSpinBox()
+        self.rock_angle_spin.setRange(90.1, 179.9)
+        self.rock_angle_spin.setDecimals(1)
+        self.rock_angle_spin.setValue(current.rock_contact_angle_deg)
+        self.rock_tension_spin = QtWidgets.QDoubleSpinBox()
+        self.rock_tension_spin.setRange(100.1, 599.9)
+        self.rock_tension_spin.setDecimals(1)
+        self.rock_tension_spin.setValue(current.rock_surface_tension_dynes_cm)
+        for row, (name, spin, unit) in enumerate((
+            ("进汞接触角", self.rock_angle_spin, "°"),
+            ("汞表面张力", self.rock_tension_spin, "dynes/cm"),
+        ), start=1):
+            label = QtWidgets.QLabel(name)
+            label.setBuddy(spin)
+            spin.setAccessibleName(f"{name} ({unit})")
+            rock_form.addWidget(label, row, 0)
+            rock_form.addWidget(spin, row, 1)
+            rock_form.addWidget(QtWidgets.QLabel(unit), row, 2)
+            spin.setEnabled(current.rock_parameters_enabled)
+            self.rock_check.toggled.connect(spin.setEnabled)
+        layout.addWidget(rock_box)
 
         about_box = QtWidgets.QGroupBox("关于与反馈")
         about_layout = QtWidgets.QVBoxLayout(about_box)
@@ -120,4 +161,7 @@ class AppSettingsDialog(QtWidgets.QDialog):
 
     def values(self) -> AppSettings:
         return AppSettings(str(self.format_combo.currentData()), Path(self.directory_edit.text()),
-                           bool(self.orientation_combo.currentData()))
+                           bool(self.orientation_combo.currentData()),
+                           self.rock_check.isChecked(), float(self.rock_angle_spin.value()),
+                           float(self.rock_tension_spin.value()),
+                           **{f"export_{key}": check.isChecked() for key, check in self.section_checks.items()})

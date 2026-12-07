@@ -76,13 +76,15 @@ class PlainNumberAxis(pg.AxisItem):
             if index % step:
                 labels.append("")
                 continue
-            axis_value = float(value) * scale
-            if getattr(self, "logMode", False):
+            axis_value = float(value)
+            if self.logMode:
                 axis_value = 10.0**axis_value
-            labels.append(_plain_number(axis_value))
+            labels.append(_plain_number(axis_value * scale))
         return labels
 
     def _max_label_count(self) -> int:
+        if self.orientation in ("left", "right"):
+            return max(3, int(max(1.0, float(self.geometry().height())) // 28))
         width = max(1.0, float(self.geometry().width()))
         return max(3, int(width // 95))
 
@@ -574,6 +576,8 @@ class ClickProjectionCursor:
 
     def _label_text(self, axis_name: str, coordinate: float) -> str:
         axis = self.plot_item.getAxis(axis_name)
+        if getattr(axis, "_probability_percent", False):
+            return f"{_plain_number(50 * math.erfc(-coordinate / math.sqrt(2)))}%"
         value = coordinate
         if getattr(axis, "logMode", False):
             try:
@@ -611,6 +615,9 @@ class SampleCurveInteractionController(QtCore.QObject):
         self.hovered_sample_index: int | None = None
         self.selected_sample_index: int | None = None
         self.pending_scene_pos: QtCore.QPointF | None = None
+        # Highlight state of a plot on a hidden tab is recorded but only drawn
+        # when the plot is shown; see _styling_deferred.
+        self._style_stale = False
         self.hover_timer = QtCore.QTimer(self)
         self.hover_timer.setSingleShot(True)
         self.hover_timer.setInterval(self.HOVER_DELAY_MS)
@@ -657,10 +664,39 @@ class SampleCurveInteractionController(QtCore.QObject):
     def eventFilter(self, obj, event) -> bool:
         if event.type() in {QtCore.QEvent.Leave, QtCore.QEvent.Hide}:
             self.clear_hover()
+        elif event.type() == QtCore.QEvent.Show and self._style_stale:
+            self._apply_current_style()
         return False
+
+    def _styling_deferred(self) -> bool:
+        """True for a plot on a hidden tab of a visible window.
+
+        Every hover change used to restyle the curves of all linked plots,
+        although only the plots of the current tab can be seen.  That work
+        blocked the event loop long enough to drop hover events during fast
+        mouse moves.  Windows that are not shown at all keep the immediate
+        behaviour.
+        """
+        try:
+            return not self.plot.isVisible() and self.plot.window().isVisible()
+        except RuntimeError:
+            return False
+
+    def _apply_current_style(self) -> None:
+        self._style_stale = False
+        self._restore_all()
+        if self.hovered_sample_index is not None and self._apply_sample_highlight(
+            self.hovered_sample_index, dim_others=True, glow=False
+        ):
+            return
+        if self.selected_sample_index is None or not self._apply_sample_highlight(
+            self.selected_sample_index, dim_others=False, glow=False
+        ):
+            _set_legend_sample_hover(self.plot, None)
 
     def reset(self) -> None:
         self.hover_timer.stop()
+        self._style_stale = False
         self.entries = []
         self.pending_scene_pos = None
         self.hovered_entry = None
@@ -916,6 +952,11 @@ class SampleCurveInteractionController(QtCore.QObject):
         sample_index = int(entry.get("sample_index", -1))
         if self.hovered_sample_index == sample_index:
             return
+        if self._styling_deferred():
+            self.hovered_entry = entry
+            self.hovered_sample_index = sample_index
+            self._style_stale = True
+            return
         self._restore_all()
         self.hovered_entry = entry
         self.hovered_sample_index = sample_index
@@ -926,6 +967,9 @@ class SampleCurveInteractionController(QtCore.QObject):
         normalized_index = self._normalize_sample_index(sample_index)
         self.selected_sample_index = normalized_index
         if self.hovered_sample_index is not None:
+            return
+        if self._styling_deferred():
+            self._style_stale = True
             return
         self._restore_all()
         if normalized_index is None or not self._apply_sample_highlight(normalized_index, dim_others=False, glow=False):
@@ -981,16 +1025,22 @@ class SampleCurveInteractionController(QtCore.QObject):
             and not self._tooltip_is_visible()
         ):
             return
-        self._restore_all()
-        self.hovered_entry = None
-        self.hovered_sample_index = None
-        self._hide_tooltip()
-        if self.selected_sample_index is None or not self._apply_sample_highlight(
-            self.selected_sample_index,
-            dim_others=False,
-            glow=False,
-        ):
-            _set_legend_sample_hover(self.plot, None)
+        if self._styling_deferred():
+            self.hovered_entry = None
+            self.hovered_sample_index = None
+            self._style_stale = True
+            self._hide_tooltip()
+        else:
+            self._restore_all()
+            self.hovered_entry = None
+            self.hovered_sample_index = None
+            self._hide_tooltip()
+            if self.selected_sample_index is None or not self._apply_sample_highlight(
+                self.selected_sample_index,
+                dim_others=False,
+                glow=False,
+            ):
+                _set_legend_sample_hover(self.plot, None)
         if propagate:
             self._propagate_hover(None)
             self._notify_hover(None)
@@ -1002,6 +1052,10 @@ class SampleCurveInteractionController(QtCore.QObject):
                 continue
             try:
                 item.setOpacity(1.0)
+                # Each pen/symbol setter rebuilds the whole curve item, so only
+                # the entries that were actually highlighted are restored.
+                if not entry.pop("highlighted", False):
+                    continue
                 if isinstance(entry.get("base_pen"), QtGui.QPen):
                     item.setPen(QtGui.QPen(entry["base_pen"]))
                 if isinstance(entry.get("base_symbol_pen"), QtGui.QPen):
@@ -1021,6 +1075,7 @@ class SampleCurveInteractionController(QtCore.QObject):
         item = entry.get("item")
         if item is None:
             return
+        entry["highlighted"] = True
         base_pen = entry.get("base_pen")
         if isinstance(base_pen, QtGui.QPen):
             highlight_pen = QtGui.QPen(base_pen)
@@ -1227,10 +1282,15 @@ def make_plot(
     bottom_label: str,
     *,
     legend_position: str = "left",
+    plain_left_axis: bool = False,
 ) -> pg.PlotWidget:
     axis = PlainNumberAxis(orientation="bottom")
     axis.setStyle(tickTextWidth=86, autoExpandTextSpace=True)
-    plot = pg.PlotWidget(axisItems={"bottom": axis})
+    axis_items = {"bottom": axis}
+    if plain_left_axis:
+        # Log-scaled value axes read better as 0.2 / 0.5 than as powers of ten.
+        axis_items["left"] = PlainNumberAxis(orientation="left")
+    plot = pg.PlotWidget(axisItems=axis_items)
     plot.setBackground("w")
     plot.showGrid(x=True, y=True, alpha=0.25)
     plot.setTitle(title)
@@ -1271,7 +1331,7 @@ def plot_pressure_volume_multi(
         if index >= len(visible) or not visible[index]:
             continue
         color = colors[index % len(colors)]
-        finite = np.isfinite(result.pressure) & np.isfinite(result.cum_volume)
+        finite = np.isfinite(result.pressure) & (result.pressure > 0) & np.isfinite(result.cum_volume)
         intrusion = finite & (result.is_extrusion < 0.5)
         extrusion = finite & (result.is_extrusion >= 0.5)
         label = _legend_name(result)
@@ -1402,6 +1462,195 @@ def plot_cumulative_percent_multi(
         symbolBrush=pg.mkBrush("#ffffff"),
         name=f"阈值压力：{threshold:,.2f} psia",
     )
+
+
+FRACTAL_BACKBONE_COLOR = "#16a34a"
+FRACTAL_PERCOLATION_COLOR = "#2563eb"
+
+
+def plot_core_curves(plot, samples, x_label, saturation=False):
+    """Overlay the two branches of each visible core in its sample color."""
+    plot.clear()
+    _reset_sample_curve_interactions(plot)
+    plot.setLabel("bottom", x_label)
+    plot.setLogMode(x=False, y=True)
+    entries = []
+    x_bounds, y_bounds = [], []
+    for index, name, color, analysis in samples:
+        if not analysis.intrusion_x.size:
+            continue
+        primary = None
+        intrusion_x, withdrawal_x = analysis.curves(saturation)
+        for x, y, style in (
+            (intrusion_x, analysis.intrusion_mpa, QtCore.Qt.SolidLine),
+            (withdrawal_x, analysis.withdrawal_mpa, QtCore.Qt.DashLine),
+        ):
+            if not len(x):
+                continue
+            x_bounds.extend((x.min(), x.max()))
+            y_bounds.extend((y.min(), y.max()))
+            item = plot.plot(x, y, pen=pg.mkPen(color, width=2, style=style),
+                             symbol="o" if len(x) == 1 else None, symbolBrush=color)
+            _register_sample_curve(plot, item, sample_index=index, label=name, x_values=x, y_values=y)
+            if primary is None:
+                primary = item
+                entries.append((index, item, name))
+            else:
+                _link_visibility(primary, item)
+    _set_sample_legend_entries(plot, entries)
+    if x_bounds:
+        plot.setRange(xRange=(min(x_bounds), max(x_bounds)),
+                      yRange=(np.log10(min(y_bounds)), np.log10(max(y_bounds))), padding=0.04)
+
+
+def plot_rock_statistics(plot, samples, method):
+    from mercury_app.core.rock_statistics import probability_axis, probability_ticks
+
+    probability = method == "probability"
+    contribution = method == "permeability"
+    by_radius = method in ("radius", "permeability")
+    plot.clear()
+    _reset_sample_curve_interactions(plot)
+    plot.setLogMode(x=by_radius, y=False)
+    plot.setLabel("bottom", "喉道半径 (μm)" if by_radius else "喉道尺度 Φ")
+    probability_label, suffixes = probability_axis([stats for *_, stats in samples]) if probability else ("", {})
+    plot.setLabel("left", probability_label if probability
+                  else "渗透率贡献（实线）/ 进汞份额（虚线） (%)" if contribution else "区间进汞份额 (%)")
+    axis = plot.getAxis("left")
+    axis._probability_percent = probability
+    axis.enableAutoSIPrefix(False)
+    ticks = probability_ticks(stats.y for _, _, _, stats in samples) if probability else []
+    axis.setTicks([ticks] if probability else None)
+    if probability:
+        for level, _ in ticks:
+            plot.addLine(y=level, pen=pg.mkPen("#b9c3d1", style=QtCore.Qt.DotLine))
+    entries = []
+    xs, ys = [], []
+    for index, name, color, stats in samples:
+        if not stats.x.size:
+            continue
+        name += suffixes.get(stats.saturation, "")
+        item = plot.plot(stats.x, stats.y, pen=pg.mkPen(color, width=1.6),
+                         symbol="o", symbolSize=4, symbolPen=color, symbolBrush=color)
+        _register_sample_curve(plot, item, sample_index=index, label=name, x_values=stats.x, y_values=stats.y)
+        entries.append((index, item, name))
+        xs.extend((min(stats.x), max(stats.x)))
+        ys.extend((min(stats.y), max(stats.y)))
+        if contribution and stats.y2 is not None:
+            share = plot.plot(stats.x, stats.y2, pen=pg.mkPen(color, width=1.4, style=QtCore.Qt.DashLine))
+            _register_sample_curve(plot, share, sample_index=index, label=name, x_values=stats.x, y_values=stats.y2)
+            _link_visibility(item, share)
+            ys.append(max(stats.y2))
+    _set_sample_legend_entries(plot, entries)
+    if xs:
+        if by_radius:
+            xs = np.log10(xs)
+        plot.setRange(xRange=(min(xs), max(xs)), yRange=(min(ys) if probability else 0., max(ys)), padding=.05)
+
+
+def plot_fractal_dimension_multi(
+    plot: pg.PlotWidget,
+    analyses,
+    visible: list[bool],
+    colors: list[str],
+    selected_index: int | None = None,
+) -> dict[str, object]:
+    """Log-log scaling of the selected intrusion volume above the threshold.
+
+    Returns the two fit-line items of the selected sample so the caller can
+    refresh them while a fit region is being dragged, without a full redraw.
+    """
+    plot.clear()
+    _reset_sample_curve_interactions(plot)
+    plot.setLogMode(x=True, y=True)
+    all_x = []
+    all_y = []
+    entries = []
+    for index, analysis in enumerate(analyses):
+        if index >= len(visible) or not visible[index] or not analysis.is_valid:
+            continue
+        x_values = np.asarray(analysis.pressure, dtype=float)
+        y_values = np.asarray(analysis.volume, dtype=float)
+        finite = np.isfinite(x_values) & (x_values > 0) & np.isfinite(y_values) & (y_values > 0)
+        if not np.any(finite):
+            continue
+        x_values = x_values[finite]
+        y_values = y_values[finite]
+        color = colors[index % len(colors)]
+        label = str(getattr(analysis, "sample_name", "") or f"样品 {index + 1}")
+        # Points only: the fitted lines must stay readable on top of the data,
+        # also when the active sample is highlighted.
+        connector_color = QtGui.QColor(color)
+        connector_color.setAlpha(90)
+        connector = plot.plot(x_values, y_values, pen=pg.mkPen(connector_color, width=1))
+        item = plot.plot(
+            x_values,
+            y_values,
+            pen=None,
+            symbol="+",
+            symbolSize=10,
+            symbolPen=pg.mkPen(color, width=1.5),
+            symbolBrush=pg.mkBrush(color),
+            name=label,
+        )
+        _link_visibility(item, connector)
+        _register_sample_curve(
+            plot,
+            item,
+            sample_index=index,
+            label=label,
+            x_values=x_values,
+            y_values=y_values,
+        )
+        entries.append((index, item, label))
+        all_x.append(x_values)
+        all_y.append(y_values)
+
+    _set_sample_legend_entries(plot, entries)
+    if all_x:
+        combined_x = np.concatenate(all_x)
+        combined_y = np.concatenate(all_y)
+        plot.setXRange(float(np.log10(combined_x.min())), float(np.log10(combined_x.max())), padding=0.05)
+        plot.setYRange(float(np.log10(combined_y.min())), float(np.log10(combined_y.max())), padding=0.08)
+
+    fit_items = {}
+    for key, color in (("backbone", FRACTAL_BACKBONE_COLOR), ("percolation", FRACTAL_PERCOLATION_COLOR)):
+        fit_item = plot.plot([], [], pen=pg.mkPen(color, width=3))
+        fit_item.setZValue(16_000)
+        fit_items[key] = fit_item
+    if selected_index is not None and 0 <= selected_index < len(analyses):
+        selected = analyses[selected_index]
+        update_fractal_fit_items(fit_items, selected)
+        threshold = float(getattr(selected, "threshold_pressure_psia", float("nan")))
+        if np.isfinite(threshold) and threshold > 0 and all_y:
+            # Same marker and legend wording as the pore-structure page.
+            low, high = float(combined_y.min()), float(combined_y.max())
+            plot.plot(
+                [threshold, threshold],
+                [low, high],
+                pen=pg.mkPen("#2563eb", width=1.5, style=QtCore.Qt.DashLine),
+            )
+            plot.plot(
+                [threshold],
+                [low],
+                pen=None,
+                symbol="t1",
+                symbolSize=11,
+                symbolPen=pg.mkPen("#2563eb", width=1.5),
+                symbolBrush=pg.mkBrush("#ffffff"),
+                name=f"阈值压力：{threshold:,.2f} psia",
+            )
+    return fit_items
+
+
+def update_fractal_fit_items(fit_items: dict[str, object], analysis) -> None:
+    for key, item in fit_items.items():
+        fit = getattr(analysis, key, None) if analysis is not None else None
+        x_values, y_values = fit.line() if fit is not None else ([], [])
+        try:
+            item.setData(x_values, y_values)
+        except RuntimeError:
+            pass
 
 
 def plot_distribution(plot: pg.PlotWidget, result) -> None:

@@ -39,6 +39,12 @@ def test_snapshot_uses_selected_order_and_current_inputs():
     first, second = sample("样品2.SMP"), sample("样品10.SMP")
     window = snapshot_window([first, second])
     report = build_report_from_window(window, [second], "1.2.0", include_figures=False)
+    # Every analysis is exported, whichever page happens to be open.
+    assert {"分形维数", "岩心分析", "渗透率贡献"} <= {table.title for table in report.tables}
+    trimmed = build_report_from_window(window, [second], include_figures=False, include_core=False,
+                                       include_fractal=False)
+    assert {"分形维数", "岩心分析", "渗透率贡献"}.isdisjoint(table.title for table in trimmed.tables)
+    assert {"孔结构", "Mayer-Stowe"} <= {table.title for table in trimmed.tables}
     assert not report.figures
     assert all([name for name, _ in table.columns] == ["样品10.SMP"] for table in report.tables)
     pore = next(table for table in report.tables if table.title == "孔结构")
@@ -46,6 +52,23 @@ def test_snapshot_uses_selected_order_and_current_inputs():
     inputs = next(table for table in report.tables if table.title == "孔结构计算参数")
     assert inputs.columns[0][1][:4] == ["600", "12000", "BET / 手动输入", "24.5"]
     assert "500 - 8000" in report.tables[2].columns[0][1][0]
+
+
+@pytest.mark.parametrize("section, expected_tables, expected_figures", [
+    ("distribution", ["选区孔容"], ["孔径分布", "压力 - 累计孔体积"]),
+    ("mayer", ["Mayer-Stowe"], ["Mayer-Stowe 增量体积分布", "Mayer-Stowe 累计体积分布"]),
+    ("pore", ["孔结构", "孔结构计算参数"], ["孔结构累计体积百分比"]),
+    ("fractal", ["分形维数"], ["分形维数"]),
+    ("core", ["岩心分析", "矩法 · 半径 r", "矩法 · Φ", "渗透率贡献", "正态概率法"],
+     ["岩心毛管压力曲线", "矩法 · 半径 r", "矩法 · Φ", "渗透率贡献", "正态概率法"]),
+    (None, [], []),
+])
+def test_export_section_contains_only_its_own_tables_and_figures(section, expected_tables, expected_figures):
+    result = sample()
+    flags = {f"include_{key}": key == section for key in ("distribution", "mayer", "pore", "fractal", "core")}
+    report = build_report_from_window(snapshot_window([result]), [result], **flags)
+    assert [t.title for t in report.tables] == ["样品信息", "基础参数", *expected_tables]
+    assert [f.title for f in report.figures] == expected_figures
 
 
 @pytest.mark.parametrize("samples_as_columns", [True, False])
@@ -130,9 +153,19 @@ def test_export_settings_round_trip(tmp_path, qt_runtime):
     from pyqtgraph.Qt import QtCore
     settings = QtCore.QSettings(str(tmp_path / "prefs.ini"), QtCore.QSettings.IniFormat)
     assert AppSettings.from_settings(settings).samples_as_columns
+    settings.setValue("export/include_core", False)
+    migrated = AppSettings.from_settings(settings)
+    assert migrated.export_distribution and migrated.export_mayer and migrated.export_pore
+    assert migrated.export_fractal and not migrated.export_core
     expected = AppSettings("pdf", tmp_path, False)
     expected.save(settings)
     settings.sync()
     assert AppSettings.from_settings(settings) == expected
+    assert expected.export_fractal and expected.export_core
+    AppSettings("pdf", tmp_path, export_fractal=False, export_core=False,
+                export_distribution=False, export_pore=False).save(settings)
+    restored = AppSettings.from_settings(settings)
+    assert not restored.export_fractal and not restored.export_core
+    assert not restored.export_distribution and restored.export_mayer and not restored.export_pore
     settings.setValue("export/default_format", "unsupported")
     assert AppSettings.from_settings(settings).export_format == "xlsx"

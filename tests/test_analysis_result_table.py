@@ -63,6 +63,71 @@ def test_values_pair_each_result_with_its_pressure_row():
     assert all(text == "—" for _, text in without_range[SELECTION_START - 1:])
 
 
+def test_volume_with_fractional_log_bins_is_additive():
+    result = _result("A.SMP", 1.)
+    def select(lo, hi):
+        return metrics_for_pressure_range(result, lo, hi)
+
+    # 10–100 psia contains 0.15 mL/g. Both edges can be strictly inside it.
+    left, middle, right = 10**1.25, 10**1.5, 10**1.75
+    half = select(right, left)
+    assert half.point_count == 0 and np.isnan(half.peak_value)
+    assert half.pore_volume == pytest.approx(.075)
+    assert half.pore_volume_percent == pytest.approx(18.75)
+    assert (half.diameter_min, half.diameter_max) == pytest.approx((180000/right, 180000/left))
+    assert select(left, middle).pore_volume + select(middle, right).pore_volume == pytest.approx(half.pore_volume)
+    assert select(1, middle).pore_volume + select(middle, 10000).pore_volume == pytest.approx(.4)
+    assert select(10, 100).pore_volume == pytest.approx(.15)
+    assert select(100, 100).pore_volume == 0
+    assert select(.1, .9).pore_volume == select(10001, 20000).pore_volume == 0
+    assert select(.1, 20000).pore_volume == pytest.approx(.4)
+
+
+def test_volume_uses_adjacent_eligible_intervals_and_keeps_positive_increments():
+    result = _result("B.SMP", 1.)
+    result.pressure[:] = [1., 10., 10., 100., 10.]
+    result.incremental_volume[:] = [0, .1, .02, -.03, .04]
+    result.is_extrusion[-1] = 1
+    assert metrics_for_pressure_range(result, 1, 10).pore_volume == pytest.approx(.12)
+    assert metrics_for_pressure_range(result, 10, 100).pore_volume == 0
+    all_branches = metrics_for_pressure_range(result, 10**1.25, 10**1.75, intrusion_only=False)
+    assert all_branches.pore_volume == pytest.approx(.02)
+    result.pressure[2] = np.nan
+    result.incremental_volume[3] = .2
+    assert metrics_for_pressure_range(result, 20, 50).pore_volume == 0
+
+
+def test_green_edges_update_volume_without_crossing_a_point(qt_runtime, monkeypatch):
+    from pyqtgraph.Qt import QtTest
+    from mercury_app.ui import main_window
+    from mercury_app.core.pdf_export import build_report_from_window
+
+    window = main_window.MainWindow()
+    result = _result("A.SMP", 1.)
+    monkeypatch.setattr(main_window, "load_smp", lambda _path: result)
+    window.load_file("A.SMP")
+
+    def move_green(lo, hi):
+        updated = QtTest.QSignalSpy(window.selected_pore_volume_table.itemChanged)
+        window.distribution_region.setRegion(window._diameter_to_region_values(lo, hi))
+        assert len(updated) or updated.wait(3000)
+
+    for hi in (30., 45., 60.):
+        diameters = (180000 / hi, 180000 / 20.)
+        move_green(*diameters)
+        amount = .15 * np.log10(hi / 20.)
+        metrics = window.segment_metrics[id(result)]
+        assert metrics.point_count == 0 and metrics.pore_volume == pytest.approx(amount)
+        assert float(window.selected_pore_volume_table.item(0, 1).text()) == pytest.approx(amount, rel=5e-6)
+        assert window._selected_pore_volume_sort_key(result) == pytest.approx(amount)
+        report = build_report_from_window(window, [result], include_figures=False)
+        table = next(t for t in report.tables if t.title == "选区孔容")
+        volume = table.columns[0][1][table.row_labels.index("孔容")]
+        assert float(volume.split()[0]) == pytest.approx(amount, rel=5e-6)
+    move_green(9000., 9000.)
+    assert window.segment_metrics[id(result)].pore_volume == 0
+
+
 def test_tab_follows_selection_orientation_and_sorting(qt_runtime):
     from mercury_app.ui.main_window import MainWindow, QtCore
 

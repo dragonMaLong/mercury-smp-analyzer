@@ -11,34 +11,57 @@ def metrics_for_pressure_range(
     pressure_max: float,
     intrusion_only: bool = True,
 ) -> SegmentMetrics:
-    """返回所选压力范围内的孔结构统计参数。"""
+    """Prorate measured positive increments over their log-pressure intervals.
+
+    Pressure and Washburn diameter span the same logarithmic width. Peak and
+    point count still refer to measured points inside the selected range.
+    """
     lo, hi = sorted((float(pressure_min), float(pressure_max)))
-    mask = np.isfinite(result.pressure) & (result.pressure >= lo) & (result.pressure <= hi)
+    p = result.pressure
+    valid = np.isfinite(p) & (p > 0)
     if intrusion_only:
-        mask &= result.is_extrusion < 0.5
+        valid &= result.is_extrusion < 0.5
 
-    indexes = np.flatnonzero(mask)
-    if indexes.size == 0:
-        return SegmentMetrics(
-            pressure_min=lo,
-            pressure_max=hi,
-            diameter_min=float("nan"),
-            diameter_max=float("nan"),
-            pore_volume=0.0,
-            pore_volume_percent=0.0,
-            peak_diameter=float("nan"),
-            peak_value=float("nan"),
-            point_count=0,
-        )
-
+    indexes = np.flatnonzero(valid & (p >= lo) & (p <= hi))
     diameters = result.diameter[indexes]
-    incremental = result.incremental_volume[indexes]
     log_diff = result.log_diff_intrusion[indexes]
 
-    positive_increments = np.where(np.isfinite(incremental) & (incremental > 0), incremental, 0.0)
-    pore_volume = float(np.sum(positive_increments))
-    total_volume = result.total_pore_volume
-    pore_percent = pore_volume / total_volume * 100.0 if total_volume > 0 else float("nan")
+    # Row i stores the volume gained *since* row i-1. Keep acquisition order:
+    # sorting or dropping invalid rows would connect unrelated measurements.
+    p0, p1 = p[:-1], p[1:]
+    pairs = valid[:-1] & valid[1:]
+    lower, upper = np.minimum(p0, p1), np.maximum(p0, p1)
+    left, right = np.maximum(lo, lower), np.minimum(hi, upper)
+    overlap = pairs & (left < right)
+    increments = result.incremental_volume
+    positive = np.isfinite(increments) & (increments > 0)
+    bins = overlap & positive[1:]
+    fraction = (np.log1p((right[bins] - left[bins]) / left[bins])
+                / np.log1p((upper[bins] - lower[bins]) / lower[bins]))
+    pore_volume = float(np.sum(increments[1:][bins] * fraction))
+
+    # A repeated pressure or a run's first reading has no width to prorate.
+    # Count a reported increment there once when partitioning the measured span.
+    point_bins = valid & positive
+    point_bins[1:] &= ~pairs | (p0 == p1)
+    if point_bins.any() and lo < hi:
+        first_pressure = np.min(p[valid])
+        include = np.where(p == first_pressure, (p >= lo) & (p < hi), (p > lo) & (p <= hi))
+        pore_volume += float(np.sum(increments[point_bins & include]))
+
+    pore_percent = 0.0
+    if indexes.size or overlap.any():
+        total_volume = result.total_pore_volume
+        pore_percent = pore_volume / total_volume * 100.0 if total_volume > 0 else float("nan")
+
+    # Include the clipped edges in the reported diameter span, even when
+    # the selection lies entirely between two recorded diameters.
+    span = [diameters[np.isfinite(diameters) & (diameters > 0)]]
+    for edge in (lo, hi):
+        crossing = pairs & (lower < edge) & (edge < upper)
+        edge_d = result.diameter[1:][crossing] * (p1[crossing] / edge)
+        span.append(edge_d[np.isfinite(edge_d) & (edge_d > 0)])
+    covered_diameters = np.concatenate(span)
 
     finite_peak_mask = np.isfinite(log_diff)
     if np.any(finite_peak_mask):
@@ -52,8 +75,8 @@ def metrics_for_pressure_range(
     return SegmentMetrics(
         pressure_min=lo,
         pressure_max=hi,
-        diameter_min=float(np.nanmin(diameters)),
-        diameter_max=float(np.nanmax(diameters)),
+        diameter_min=float(np.min(covered_diameters)) if covered_diameters.size else float("nan"),
+        diameter_max=float(np.max(covered_diameters)) if covered_diameters.size else float("nan"),
         pore_volume=pore_volume,
         pore_volume_percent=pore_percent,
         peak_diameter=peak_diameter,

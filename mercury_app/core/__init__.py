@@ -1,6 +1,12 @@
 """SMP 解析、类 MicroActive 计算和统计参数的核心 API。"""
 
 from .excel_export import export_results_xlsx
+from .fractal_dimension import (
+    FractalDimensionResult,
+    FractalRegionFit,
+    calculate_fractal_dimension,
+    default_fractal_ranges,
+)
 from .mayer_stowe import MayerStoweResult, calculate_mayer_stowe, lookup_mayer_stowe_k
 from .microactive_calc import blank_curve_from_smp, calculate_microactive, export_microactive_csv, load_smp
 from .metrics import metrics_for_pressure_range, summary_metrics
@@ -13,6 +19,8 @@ from .pore_structure import (
 )
 
 __all__ = [
+    "FractalDimensionResult",
+    "FractalRegionFit",
     "MercuryResult",
     "MayerStoweResult",
     "PoreSummary",
@@ -21,7 +29,9 @@ __all__ = [
     "SegmentMetrics",
     "blank_curve_from_smp",
     "calculate_microactive",
+    "calculate_fractal_dimension",
     "calculate_mayer_stowe",
+    "default_fractal_ranges",
     "calculate_pore_structure",
     "default_pore_structure_options",
     "export_microactive_csv",

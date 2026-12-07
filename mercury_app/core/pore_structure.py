@@ -11,6 +11,10 @@ from .models import MercuryResult
 
 
 NM2_TO_MDARCY = 1.0e-18 / 9.869233e-16
+# AutoPore reports print permeability as nm² / 1000 (57 local reports agree),
+# while its tortuosity is consistent with the exact darcy conversion.
+REPORT_NM2_TO_MDARCY = 1.0e-3
+TIE_BAND = 0.01
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,21 @@ def calculate_pore_structure(
     total_volume = float(volume[-1])
     if not _positive(total_volume):
         return _empty_result(result.sample_name, "总进汞量≤0，孔结构指标不可计算。")
+    # Normalised selection; None when the whole intrusion branch is analysed.
+    selection = None
+    if pressure_min is not None or pressure_max is not None:
+        lo = float(pressure[0] if pressure_min is None else pressure_min)
+        hi = float(pressure[-1] if pressure_max is None else pressure_max)
+        if not (np.isfinite(lo) and np.isfinite(hi)):
+            return _empty_result(result.sample_name, "选区无效。")
+        lo, hi = sorted((lo, hi))
+        lo, hi = max(lo, float(pressure[0])), min(hi, float(pressure[-1]))
+        if np.count_nonzero((pressure >= lo) & (pressure <= hi)) < 3:
+            # Never fall back to the whole curve: that would present
+            # full-curve numbers as the result of the selection.
+            return _empty_result(result.sample_name, "选区实测点不足（少于 3 个），无法计算。")
+        if lo > float(pressure[0]) or hi < float(pressure[-1]):
+            selection = (lo, hi)
     curve_pressure, cumulative_percent = _selected_cumulative_percent(
         pressure, volume, pressure_min, pressure_max
     )
@@ -154,28 +173,40 @@ def calculate_pore_structure(
             threshold_pressure,
             characteristic_length,
             bulk_density,
+            selection,
         )
         conductivity_factor = (
             permeability_nm2 / (permeability_constant * characteristic_length**2)
             if characteristic_length > 0
             else float("nan")
         )
-    permeability_md = permeability_nm2 * NM2_TO_MDARCY
+    permeability_md = permeability_nm2 * REPORT_NM2_TO_MDARCY
 
     calculated_area = summary.total_pore_area
     surface_area = calculated_area if options.use_calculated_surface_area else _number(options.surface_area_m2g)
     if not _positive(surface_area):
         surface_area = calculated_area
     pore_shape_exponent = max(_number(options.pore_shape_exponent, 1.0), -0.99)
-    tortuosity_factor = _tortuosity_factor(calculated_area, surface_area, pore_shape_exponent)
+    if options.use_calculated_surface_area:
+        tortuosity_factor = _porosity_tortuosity_factor(bulk_density, total_volume)
+    else:
+        tortuosity_factor = _tortuosity_factor(calculated_area, surface_area, pore_shape_exponent)
+    # Limiting the moment to a selected range is this program's assumption:
+    # there is no AutoPore reference for tortuosity with a selection.  The
+    # selection edges are interpolated so that an interval cut by an edge
+    # still contributes its part inside the selection.
+    moment_volume, moment_diameter = volume, diameter
+    if selection is not None:
+        lo, hi = selection
+        inner = (pressure > lo) & (pressure < hi)
+        moment_pressure = np.concatenate(([lo], pressure[inner], [hi]))
+        moment_volume = np.interp(moment_pressure, pressure, volume)
+        moment_diameter = washburn_constant / moment_pressure
     tortuosity = _tortuosity(
-        volume,
-        diameter,
-        permeability_nm2,
+        moment_volume,
+        moment_diameter,
+        permeability_md / NM2_TO_MDARCY if np.isfinite(permeability_md) else float("nan"),
         bulk_density,
-        skeletal_density,
-        total_volume,
-        characteristic_length,
     )
 
     warnings = []
@@ -250,11 +281,14 @@ def _intrusion_data(result: MercuryResult) -> tuple[np.ndarray, np.ndarray, np.n
     pressure = np.asarray(result.pressure[mask], dtype=float)
     volume = np.asarray(result.cum_volume[mask], dtype=float)
     diameter = np.asarray(result.diameter[mask], dtype=float)
-    order = np.argsort(pressure)
-    pressure, volume, diameter = pressure[order], volume[order], diameter[order]
     if pressure.size:
-        unique = np.concatenate(([True], np.diff(pressure) > 0))
-        pressure, volume, diameter = pressure[unique], volume[unique], diameter[unique]
+        # Keep the points in measured order and skip any whose pressure does
+        # not exceed the previous kept one (e.g. the small pressure dip right
+        # after filling).  Sorting instead puts such a point in front and
+        # creates an artificial slope peak; AutoPore's thresholds for the
+        # affected files are only reproduced this way.
+        keep = pressure > np.concatenate(([-np.inf], np.maximum.accumulate(pressure)[:-1]))
+        pressure, volume, diameter = pressure[keep], volume[keep], diameter[keep]
     return pressure, volume, diameter
 
 
@@ -269,9 +303,11 @@ def _calculated_threshold_pressure(
         hi = float(pressure[-1] if pressure_max is None else pressure_max)
         lo, hi = sorted((lo, hi))
         selected = (pressure >= lo) & (pressure <= hi)
-        if np.count_nonzero(selected) >= 3:
-            pressure = pressure[selected]
-            volume = volume[selected]
+        # The caller rejects selections with fewer than three measured points.
+        pressure = pressure[selected]
+        volume = volume[selected]
+    if pressure.size < 3:
+        return float("nan")
     if pressure.size < 5:
         slopes = np.gradient(volume, pressure)
         return float(pressure[int(np.nanargmax(slopes))])
@@ -290,12 +326,22 @@ def _calculated_threshold_pressure(
         & (stationary < pressure[-1])
     ]
     if stationary.size:
+        stationary = np.sort(stationary)
+        curvature = np.asarray(slope_spline.derivative(2)(stationary), dtype=float)
+        if np.any(curvature < 0):
+            stationary = stationary[curvature < 0]
         values = np.asarray(slope_spline(stationary), dtype=float)
         finite = np.isfinite(values)
         if np.any(finite):
             candidates = stationary[finite]
             candidate_values = values[finite]
-            return float(candidates[int(np.nanargmax(candidate_values))])
+            # Two slope maxima of practically equal height: AutoPore reports
+            # the lower-pressure one (2-TF700-1-1129: 1.017 psia with slope
+            # 0.2291, not 1.143 psia with 0.2302).  Empirical 1 % tie band;
+            # the next-closest pair in 62 reports is 1.07 % apart and agrees.
+            peak = float(np.nanmax(candidate_values))
+            near = candidate_values >= peak * (1.0 - TIE_BAND) if peak > 0 else candidate_values >= peak
+            return float(candidates[int(np.argmax(near))])
 
     interior = np.arange(1, pressure.size - 1)
     if interior.size:
@@ -310,43 +356,67 @@ def _calculated_permeability_nm2(
     threshold_pressure: float,
     characteristic_length: float,
     bulk_density: float,
+    selection: tuple[float, float] | None = None,
 ) -> float:
     if not (_positive(characteristic_length) and _positive(bulk_density)):
         return float("nan")
     log_pressure = np.log10(pressure)
     volume_spline = Akima1DInterpolator(log_pressure, volume)
+    # Mercury intruded below the start of a selected range is not pore volume
+    # of the analysed family; without a selection this is the first point.
+    start_volume = float(volume[0])
+    washburn_constant = float(np.nanmedian(pressure * diameter))
+    smallest_length = 0.0
+    if selection is not None:
+        start_volume = float(volume_spline(np.log10(selection[0])))
+        # Lmax may not lie beyond the right edge of the selection.
+        smallest_length = washburn_constant / selection[1]
     threshold_volume = float(volume_spline(np.log10(threshold_pressure)))
-    connected_total = float(volume[-1] - threshold_volume)
-    eligible = volume > threshold_volume
-    if np.count_nonzero(eligible) < 2 or connected_total <= 0:
+    if not np.isfinite(threshold_volume) or float(volume[-1]) <= threshold_volume:
         return float("nan")
 
-    x = np.asarray(diameter[eligible], dtype=float)
-    conductance = np.asarray((volume[eligible] - threshold_volume) * x**3, dtype=float)
+    # AutoPore's Lmax: Akima spline through D³·(V − Vthreshold) at every
+    # measured point (including those above Lc, where it is negative), then
+    # the global maximum for D ≤ Lc.  A local search or a spline through only
+    # the points beyond the threshold lands on the wrong peak for some samples.
+    x = np.asarray(diameter, dtype=float)
+    conductance = np.asarray((volume - threshold_volume) * x**3, dtype=float)
     order = np.argsort(x)
     x, conductance = x[order], conductance[order]
     unique = np.concatenate(([True], np.diff(x) > 0))
     x, conductance = x[unique], conductance[unique]
+    upper = min(float(characteristic_length), float(x[-1]))
+    lower = max(float(x[0]), smallest_length)
+    if upper <= lower:
+        return float("nan")
     if x.size >= 3:
         spline = Akima1DInterpolator(x, conductance)
-        optimum = minimize_scalar(
-            lambda value: -float(spline(value)),
-            bounds=(float(x[0]), float(x[-1])),
-            method="bounded",
-        )
-        maximum_length = float(optimum.x) if optimum.success else float(x[int(np.nanargmax(conductance))])
+        grid = np.geomspace(lower, upper, 20001)
+        values = np.asarray(spline(grid), dtype=float)
+        best = int(np.nanargmax(values))
+        lo, hi = grid[max(best - 1, 0)], grid[min(best + 1, grid.size - 1)]
+        optimum = minimize_scalar(lambda value: -float(spline(value)), bounds=(float(lo), float(hi)), method="bounded")
+        maximum_length = float(optimum.x) if optimum.success and float(spline(optimum.x)) >= values[best] else float(grid[best])
     else:
-        maximum_length = float(x[int(np.nanargmax(conductance))])
+        below = (x <= upper) & (x >= lower)
+        if not np.any(below):
+            return float("nan")
+        maximum_length = float(x[below][int(np.nanargmax(conductance[below]))])
 
-    volume_at_maximum = float(np.interp(maximum_length, diameter[::-1], volume[::-1]))
-    connected_fraction = float(np.clip((volume_at_maximum - threshold_volume) / connected_total, 0.0, 1.0))
+    # The conductance maximum is located on the volume above the threshold,
+    # but φ·S(Lmax) in the Katz–Thompson expression is ρ_bulk times everything
+    # intruded up to Lmax (matches the AutoPore reports; the above-threshold
+    # fraction gives about half the reported permeability).
+    volume_at_maximum = float(volume_spline(np.log10(washburn_constant / maximum_length)))
+    if not np.isfinite(volume_at_maximum):
+        volume_at_maximum = float(np.interp(maximum_length, diameter[::-1], volume[::-1]))
+    filled_volume = volume_at_maximum - start_volume
     return float(
         (1.0 / 89.0)
         * maximum_length**2
         * (maximum_length / characteristic_length)
-        * float(volume[-1])
         * float(bulk_density)
-        * connected_fraction
+        * filled_volume
     )
 
 
@@ -358,34 +428,27 @@ def _tortuosity_factor(calculated_area: float, bet_area: float, exponent: float)
     return float((0.92 * bet_area / calculated_area) ** (1.0 / (1.0 + exponent)))
 
 
+def _porosity_tortuosity_factor(bulk_density: float, total_volume: float) -> float:
+    """Carniglia's porosity correlation, printed by AutoPore when no BET area is entered."""
+    if not (_positive(bulk_density) and _positive(total_volume)):
+        return float("nan")
+    return float(2.23 - 1.13 * bulk_density * total_volume)
+
+
 def _tortuosity(
     volume: np.ndarray,
     diameter: np.ndarray,
     permeability_nm2: float,
     bulk_density: float,
-    skeletal_density: float,
-    total_volume: float,
-    characteristic_length: float,
 ) -> float:
-    if not (
-        _positive(permeability_nm2)
-        and _positive(bulk_density)
-        and _positive(skeletal_density)
-        and _positive(characteristic_length)
-    ):
+    """sqrt(π·ρ_bulk·Σ(ΔV·D²) / (96·K)) over the whole intrusion branch."""
+    if not (_positive(permeability_nm2) and _positive(bulk_density)):
         return float("nan")
-    delta_volume = np.maximum(np.diff(volume), 0.0)
     mean_diameter = 0.5 * (diameter[:-1] + diameter[1:])
-    # The transport moment is limited to the percolating pore family around
-    # the characteristic length; larger entrance voids do not form part of
-    # the Katz–Thompson backbone.
-    transport = mean_diameter <= characteristic_length * np.sqrt(2.0)
-    pore_moment = float(np.sum(delta_volume[transport] * mean_diameter[transport] ** 2))
-    average_diameter_sq = skeletal_density * pore_moment
-    solid_fraction = 1.0 - bulk_density * total_volume
-    if average_diameter_sq <= 0 or solid_fraction <= 0:
+    pore_moment = float(np.sum(np.diff(volume) * mean_diameter**2))
+    if pore_moment <= 0:
         return float("nan")
-    return float(np.sqrt(average_diameter_sq / (4.0 * 24.0 * permeability_nm2 * solid_fraction)))
+    return float(np.sqrt(np.pi * bulk_density * pore_moment / (96.0 * permeability_nm2)))
 
 
 def _empty_result(sample_name: str, warning: str) -> PoreStructureResult:

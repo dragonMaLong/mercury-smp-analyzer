@@ -99,3 +99,41 @@ def test_detail_sample_row_hover_is_bidirectional_and_survives_redraw(applicatio
     finally:
         window.close()
         app.processEvents()
+
+
+def test_hidden_tab_plots_defer_highlight_until_shown(application):
+    source = Path(__file__).resolve().parents[2] / "1-QC3.0.SMP"
+    if not source.exists():
+        pytest.skip("Local SMP reference file is unavailable")
+    window = MainWindow()
+    window.load_files([source, source, source])
+    window.analysis_tabs.setCurrentIndex(0)
+    window.show()
+    application.processEvents()
+    try:
+        visible = window.pressure_plot._sample_curve_interaction_controller
+        hidden = window.pore_structure_pressure_plot._sample_curve_interaction_controller
+
+        def width(controller, sample):
+            entry = next(e for e in controller.entries if int(e["sample_index"]) == sample)
+            return entry["item"].opts["pen"].widthF()
+
+        base = width(hidden, 1)
+        window._on_sample_table_row_hovered(1)
+        # Both know the hovered sample, only the visible plot was restyled.
+        assert visible.hovered_sample_index == hidden.hovered_sample_index == 1
+        assert width(visible, 1) > base
+        assert width(hidden, 1) == base and hidden._style_stale
+
+        # A selection made while hidden is drawn when the tab is shown.  (The
+        # hover itself ends there: the plots under the mouse were just hidden.)
+        window._on_sample_table_row_hovered(-1)
+        hidden.set_selected_sample(2)
+        assert width(hidden, 2) == base and hidden._style_stale
+        window.analysis_tabs.setCurrentIndex(2)
+        application.processEvents()
+        assert not hidden._style_stale
+        assert width(hidden, 2) > base
+        assert width(hidden, 1) == base
+    finally:
+        window.close()

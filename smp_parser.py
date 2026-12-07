@@ -846,7 +846,19 @@ def _resolve_mercury_density(smp):
     temperatures = sorted(smp._density_map)
     densities = [smp._density_map[temp] for temp in temperatures]
     if smp.mercury_temperature_C > 0:
-        smp.mercury_density_gmL = float(_linear_interpolate(smp.mercury_temperature_C, temperatures, densities))
+        temperature = smp.mercury_temperature_C
+        # The table stored in the file covers a limited range (18–33 °C in the
+        # files seen).  AutoPore reports for runs at 5–16 °C imply a density
+        # that continues the end segment rather than the end value, so
+        # extrapolate linearly outside the table.
+        if len(temperatures) >= 2 and temperature < temperatures[0]:
+            slope = (densities[1] - densities[0]) / (temperatures[1] - temperatures[0])
+            smp.mercury_density_gmL = float(densities[0] + slope * (temperature - temperatures[0]))
+        elif len(temperatures) >= 2 and temperature > temperatures[-1]:
+            slope = (densities[-1] - densities[-2]) / (temperatures[-1] - temperatures[-2])
+            smp.mercury_density_gmL = float(densities[-1] + slope * (temperature - temperatures[-1]))
+        else:
+            smp.mercury_density_gmL = float(_linear_interpolate(temperature, temperatures, densities))
         return
 
     if 23.0 in smp._density_map:

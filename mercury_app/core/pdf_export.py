@@ -47,6 +47,8 @@ class Figure:
     log_x: bool = False
     note: str = ""
     params: "Table | None" = None  # method parameters printed above the figure
+    log_y: bool = False
+    y_ticks: list[tuple[float, str]] | None = None
 
 
 @dataclass
@@ -66,14 +68,14 @@ class Report:
     footnote: str = ""
 
 
-def _finite_pairs(xs, ys, positive_x=False):
+def _finite_pairs(xs, ys, positive_x=False, positive_y=False):
     out_x, out_y = [], []
     for x, y in zip(xs, ys):
         try:
             x, y = float(x), float(y)
         except (TypeError, ValueError):
             continue
-        if math.isfinite(x) and math.isfinite(y) and (x > 0 or not positive_x):
+        if math.isfinite(x) and math.isfinite(y) and (x > 0 or not positive_x) and (y > 0 or not positive_y):
             out_x.append(x)
             out_y.append(y)
     return out_x, out_y
@@ -102,7 +104,7 @@ def render_figure(figure: Figure, width: int = 1100, height: int = 620) -> QtGui
     drawn = 0
     all_x, all_y = [], []
     for series in figure.series:
-        xs, ys = _finite_pairs(series.x, series.y, positive_x=figure.log_x)
+        xs, ys = _finite_pairs(series.x, series.y, positive_x=figure.log_x, positive_y=figure.log_y)
         if not xs:
             continue
         all_x.extend(xs)
@@ -125,11 +127,17 @@ def render_figure(figure: Figure, width: int = 1100, height: int = 620) -> QtGui
     if not drawn:
         widget.deleteLater()
         return None
-    if figure.log_x:
-        plot.setLogMode(x=True, y=False)
+    plot.setLogMode(x=figure.log_x, y=figure.log_y)
+    if figure.y_ticks:
+        plot.getAxis("left").setTicks([figure.y_ticks])
+        for level, _ in figure.y_ticks:
+            plot.addLine(y=level, pen=pg.mkPen("#b9c3d1", style=QtCore.Qt.DotLine))
+    for axis_name, values, logarithmic in (("bottom", all_x, figure.log_x), ("left", all_y, figure.log_y)):
+        if not logarithmic:
+            continue
         # The chart is printed at 70% page width; labelling every logarithmic
         # minor tick makes the exported labels collide at that physical size.
-        lo, hi = math.log10(min(all_x)), math.log10(max(all_x))
+        lo, hi = math.log10(min(values)), math.log10(max(values))
         ticks = []
         for exponent in range(math.floor(lo), math.ceil(hi) + 1):
             for multiplier in ((1, 2, 5) if hi - lo < 2 else (1,)):
@@ -137,14 +145,14 @@ def render_figure(figure: Figure, width: int = 1100, height: int = 620) -> QtGui
                 position = math.log10(value)
                 if lo - 1e-9 <= position <= hi + 1e-9:
                     ticks.append((position, f"{value:g}"))
-        plot.getAxis("bottom").setTicks([ticks])
+        plot.getAxis(axis_name).setTicks([ticks])
     widget.show()
     # QGraphicsScene posts its initial polish/indexing work. Flush only this
     # temporary scene, never the application's unrelated windows and timers.
     QtWidgets.QApplication.sendPostedEvents(widget.scene())
     plot.layout.activate()
     x_bounds = [math.log10(min(all_x)), math.log10(max(all_x))] if figure.log_x else [min(all_x), max(all_x)]
-    y_bounds = [min(all_y), max(all_y)]
+    y_bounds = [math.log10(min(all_y)), math.log10(max(all_y))] if figure.log_y else [min(all_y), max(all_y)]
     # Set ranges from the snapshot directly; autoRange can see temporary item
     # transforms before the first offscreen paint and compute an incorrect range.
     plot.setRange(xRange=x_bounds, yRange=y_bounds, padding=.05, disableAutoRange=True)
@@ -382,7 +390,10 @@ def _value(value, digits: int = 6) -> str:
     return str(value)
 
 
-def build_report_from_window(window, selected_results, version: str = "", *, include_figures: bool = True) -> Report:
+def build_report_from_window(window, selected_results, version: str = "", *, include_figures: bool = True,
+                             include_core: bool = True, include_fractal: bool = True,
+                             include_distribution: bool = True, include_mayer: bool = True,
+                             include_pore: bool = True) -> Report:
     """Take a synchronous snapshot of current selections and per-sample inputs.
 
     Recompute using the exact UI functions and current bounds, so a just-dragged
@@ -390,6 +401,7 @@ def build_report_from_window(window, selected_results, version: str = "", *, inc
     are used: sorting/transposing the result table cannot misassociate a sample.
     """
     from .metrics import metrics_for_pressure_range, summary_metrics
+    from .fractal_dimension import calculate_fractal_dimension
     from .mayer_stowe import calculate_mayer_stowe
     from .pore_structure import calculate_pore_structure
 
@@ -397,14 +409,7 @@ def build_report_from_window(window, selected_results, version: str = "", *, inc
     if not results:
         raise ValueError("没有选中的 SMP 结果可导出。")
     labels = [window._sample_row_label(result) for result in results]
-    pressure_range = window._current_pressure_region() or (2900.0, 9100.0)
-    mayer_range = window._current_mayer_pressure_region() or (400.0, 10000.0)
-    pore_range = window._current_pore_structure_pressure_region() or pressure_range
     summaries = [summary_metrics(result) for result in results]
-    segments = [metrics_for_pressure_range(result, *pressure_range) for result in results]
-    options = [window._pore_options_for_result(result) for result in results]
-    pores = [calculate_pore_structure(result, option, *pore_range) for result, option in zip(results, options)]
-    mayers = [calculate_mayer_stowe(result, *mayer_range) for result in results]
 
     def table(title, rows, values, note=""):
         return Table(title, rows, [(label, [_value(value) for value in sample_values])
@@ -421,61 +426,173 @@ def build_report_from_window(window, selected_results, version: str = "", *, inc
         [[r.metadata.get("adv_contact_angle_deg"), r.metadata.get("surface_tension_dynes_cm"), s.total_intrusion_volume, s.total_pore_area,
           s.median_volume_diameter, s.median_area_diameter, s.average_pore_diameter, s.bulk_density, s.bulk_density_pressure,
           s.apparent_density, s.porosity, r.max_pressure] for r, s in zip(results, summaries)])
-    selection = table("选区孔容", [name for name, _ in segments[0].as_display_rows()],
-        [[value for _, value in segment.as_display_rows()] for segment in segments])
-    mayer = table("Mayer-Stowe", ["选区起点 (psia)", "选区终点 (psia)", "选区孔容 (mL/g)", "体积密度 (g/mL)",
-        "粒间孔隙率（原始）", "粒间孔隙率（查表）", "Break-through pressure ratio (K_MS)", "状态"],
-        [[m.pressure_min, m.pressure_max, m.selected_pore_volume, m.bulk_density, m.interstitial_porosity_raw,
-          m.interstitial_porosity, m.breakthrough_pressure_ratio, m.status or "有效"] for m in mayers])
-    pore = table("孔结构", ["压汞比表面积 (m²/g)", "压汞体积密度 (g/mL)", "压汞骨架密度 (g/mL)", "渗透率 (mdarcy)",
-        "阈值压力 (psia)", "特征长度 (nm)", "传导形成因子", "曲折因子", "曲折度", "计算提示"],
-        [[s.total_pore_area, s.bulk_density, s.apparent_density, p.permeability_md, p.threshold_pressure_psia,
-          p.characteristic_length_nm, p.conductivity_formation_factor, p.tortuosity_factor, p.tortuosity, p.warning or "有效"]
-         for s, p in zip(summaries, pores)])
-    inputs = table("孔结构计算参数", ["选区起点 (psia)", "选区终点 (psia)", "比表面积来源", "使用比表面积 (m²/g)", "密度来源",
-        "使用体积密度 (g/mL)", "使用骨架密度 (g/mL)", "渗透率常数", "孔形指数", "阈值压力来源", "传导形成因子来源"],
-        [[*pore_range, "压汞计算" if o.use_calculated_surface_area else "BET / 手动输入", p.surface_area_m2g,
-          "手动输入" if o.use_entered_density else "压汞计算", p.bulk_density_gmL, p.skeletal_density_gmL,
-          o.permeability_constant, o.pore_shape_exponent, "自动计算" if p.threshold_is_calculated else "手动输入",
-          "自动计算" if p.conductivity_is_calculated else "手动输入"] for o, p in zip(options, pores)])
+    tables = [information, summary]
     figures = []
     if include_figures:
-        from mercury_app.ui.plots import distribution_plot_data, smooth_log_distribution_curve
-
         index_by_id = {id(result): index for index, result in enumerate(window.results)}
         colors = [window.sample_colors[index_by_id[id(r)] % len(window.sample_colors)] for r in results]
-        distributions = [distribution_plot_data(r) for r in results]
-        distribution_series, pressure_series, cumulative_series = [], [], []
-        mayer_incremental, mayer_cumulative = [], []
-        for label, color, result, distribution, p, m in zip(labels, colors, results, distributions, pores, mayers):
-            distribution_series.append(Series(label, color, distribution["x"].tolist(), distribution["y"].tolist(), "points"))
-            distribution_series.append(Series("", color, distribution["curve_x"].tolist(), distribution["curve_y"].tolist(), "fit"))
-            for extrusion, name, style in ((False, "入汞", "line"), (True, "退汞", "dash")):
-                mask = (result.is_extrusion >= .5) if extrusion else (result.is_extrusion < .5)
-                pressure_series.append(Series(f"{label} {name}", color, result.pressure[mask].tolist(), result.cum_volume[mask].tolist(), style))
-            cumulative_series.append(Series(label, color, p.pressure.tolist(), p.cumulative_percent.tolist()))
-            if m.is_valid:
-                for collection, ys in ((mayer_incremental, m.incremental_percent), (mayer_cumulative, m.cumulative_coarser_percent)):
-                    xs, smooth_ys = smooth_log_distribution_curve(m.particle_diameter, ys)
-                    collection.append(Series(label, color, m.particle_diameter.tolist(), ys.tolist(), "points"))
-                    collection.append(Series("", color, xs.tolist(), np.clip(smooth_ys, 0, 100).tolist(), "fit"))
 
-        distribution_params = table("孔径分布参数", ["进汞接触角 (deg)", "汞表面张力 (dynes/cm)", "压力选区 (psia)"],
-            [[r.metadata.get("adv_contact_angle_deg"), r.metadata.get("surface_tension_dynes_cm"),
-              f"{pressure_range[0]:.6g} - {pressure_range[1]:.6g}"] for r in results])
-        mayer_params = table("Mayer-Stowe 参数", ["压力选区 (psia)", "粒间孔隙率", "K_MS", "状态"],
-            [[f"{mayer_range[0]:.6g} - {mayer_range[1]:.6g}", m.interstitial_porosity, m.breakthrough_pressure_ratio, m.status or "有效"] for m in mayers])
-        pore_params = table("孔结构参数", ["压力选区 (psia)", "阈值压力 (psia)", "渗透率 (mdarcy)", "曲折度"],
-            [[f"{pore_range[0]:.6g} - {pore_range[1]:.6g}", p.threshold_pressure_psia, p.permeability_md, p.tortuosity] for p in pores])
-        figures = [
-            Figure("孔径分布", "孔径 (nm)", "dV/dlogD (mL/g)", distribution_series, True, params=distribution_params),
-            Figure("压力 - 累计孔体积", "压力 (psia)", "累计孔体积 (mL/g)", pressure_series, True, params=distribution_params),
-            Figure("Mayer-Stowe 增量体积分布", "粒径 (nm)", "增量体积 (%)", mayer_incremental, True, params=mayer_params),
-            Figure("Mayer-Stowe 累计体积分布", "粒径 (nm)", "累计体积 (%)", mayer_cumulative, True, params=mayer_params),
-            Figure("孔结构累计体积百分比", "压力 (psia)", "累计体积 (%)", cumulative_series, True, params=pore_params),
-        ]
-    return Report("压汞分析报告", report_subtitle(len(results), version),
-                  [information, summary, selection, mayer, pore, inputs], figures,
+    if include_distribution:
+        pressure_range = window._current_pressure_region() or (2900.0, 9100.0)
+        segments = [metrics_for_pressure_range(result, *pressure_range) for result in results]
+        selection = table("选区孔容", [name for name, _ in segments[0].as_display_rows()],
+            [[value for _, value in segment.as_display_rows()] for segment in segments],
+            "相邻进汞测点间的正孔容增量按选区覆盖的对数孔径宽度折算。数据点数仅统计落在选区内的实测点。")
+        tables.append(selection)
+        if include_figures:
+            from mercury_app.ui.plots import distribution_plot_data
+
+            distribution_series, pressure_series = [], []
+            for label, color, result in zip(labels, colors, results):
+                distribution = distribution_plot_data(result)
+                distribution_series.append(Series(label, color, distribution["x"].tolist(), distribution["y"].tolist(), "points"))
+                distribution_series.append(Series("", color, distribution["curve_x"].tolist(), distribution["curve_y"].tolist(), "fit"))
+                for extrusion, name, style in ((False, "入汞", "line"), (True, "退汞", "dash")):
+                    mask = (result.is_extrusion >= .5) if extrusion else (result.is_extrusion < .5)
+                    pressure_series.append(Series(f"{label} {name}", color, result.pressure[mask].tolist(), result.cum_volume[mask].tolist(), style))
+            distribution_params = table("孔径分布参数", ["进汞接触角 (deg)", "汞表面张力 (dynes/cm)", "压力选区 (psia)"],
+                [[r.metadata.get("adv_contact_angle_deg"), r.metadata.get("surface_tension_dynes_cm"),
+                  f"{pressure_range[0]:.6g} - {pressure_range[1]:.6g}"] for r in results])
+            figures.extend([
+                Figure("孔径分布", "孔径 (nm)", "dV/dlogD (mL/g)", distribution_series, True, params=distribution_params),
+                Figure("压力 - 累计孔体积", "压力 (psia)", "累计孔体积 (mL/g)", pressure_series, True, params=distribution_params),
+            ])
+
+    if include_mayer:
+        mayer_range = window._current_mayer_pressure_region() or (400.0, 10000.0)
+        mayers = [calculate_mayer_stowe(result, *mayer_range) for result in results]
+        mayer = table("Mayer-Stowe", ["选区起点 (psia)", "选区终点 (psia)", "选区孔容 (mL/g)", "体积密度 (g/mL)",
+            "粒间孔隙率（原始）", "粒间孔隙率（查表）", "Break-through pressure ratio (K_MS)", "状态"],
+            [[m.pressure_min, m.pressure_max, m.selected_pore_volume, m.bulk_density, m.interstitial_porosity_raw,
+              m.interstitial_porosity, m.breakthrough_pressure_ratio, m.status or "有效"] for m in mayers])
+        tables.append(mayer)
+        if include_figures:
+            from mercury_app.ui.plots import smooth_log_distribution_curve
+
+            mayer_incremental, mayer_cumulative = [], []
+            for label, color, m in zip(labels, colors, mayers):
+                if m.is_valid:
+                    for collection, ys in ((mayer_incremental, m.incremental_percent), (mayer_cumulative, m.cumulative_coarser_percent)):
+                        xs, smooth_ys = smooth_log_distribution_curve(m.particle_diameter, ys)
+                        collection.append(Series(label, color, m.particle_diameter.tolist(), ys.tolist(), "points"))
+                        collection.append(Series("", color, xs.tolist(), np.clip(smooth_ys, 0, 100).tolist(), "fit"))
+            mayer_params = table("Mayer-Stowe 参数", ["压力选区 (psia)", "粒间孔隙率", "K_MS", "状态"],
+                [[f"{mayer_range[0]:.6g} - {mayer_range[1]:.6g}", m.interstitial_porosity, m.breakthrough_pressure_ratio, m.status or "有效"] for m in mayers])
+            figures.extend([
+                Figure("Mayer-Stowe 增量体积分布", "粒径 (nm)", "增量体积 (%)", mayer_incremental, True, params=mayer_params),
+                Figure("Mayer-Stowe 累计体积分布", "粒径 (nm)", "累计体积 (%)", mayer_cumulative, True, params=mayer_params),
+            ])
+
+    if include_pore:
+        pore_range = window._current_pore_structure_pressure_region() or (400.0, 10000.0)
+        options = [window._pore_options_for_result(result) for result in results]
+        pores = [calculate_pore_structure(result, option, *pore_range) for result, option in zip(results, options)]
+        pore = table("孔结构", ["压汞比表面积 (m²/g)", "压汞体积密度 (g/mL)", "压汞骨架密度 (g/mL)", "渗透率 (mdarcy)",
+            "阈值压力 (psia)", "特征长度 (nm)", "传导形成因子", "曲折因子", "曲折度", "计算提示"],
+            [[s.total_pore_area, s.bulk_density, s.apparent_density, p.permeability_md, p.threshold_pressure_psia,
+              p.characteristic_length_nm, p.conductivity_formation_factor, p.tortuosity_factor, p.tortuosity, p.warning or "有效"]
+             for s, p in zip(summaries, pores)])
+        inputs = table("孔结构计算参数", ["选区起点 (psia)", "选区终点 (psia)", "比表面积来源", "使用比表面积 (m²/g)", "密度来源",
+            "使用体积密度 (g/mL)", "使用骨架密度 (g/mL)", "渗透率常数", "孔形指数", "阈值压力来源", "传导形成因子来源"],
+            [[*pore_range, "压汞计算" if o.use_calculated_surface_area else "BET / 手动输入", p.surface_area_m2g,
+              "手动输入" if o.use_entered_density else "压汞计算", p.bulk_density_gmL, p.skeletal_density_gmL,
+              o.permeability_constant, o.pore_shape_exponent, "自动计算" if p.threshold_is_calculated else "手动输入",
+              "自动计算" if p.conductivity_is_calculated else "手动输入"] for o, p in zip(options, pores)])
+        tables.extend([pore, inputs])
+        if include_figures:
+            cumulative_series = [Series(label, color, p.pressure.tolist(), p.cumulative_percent.tolist())
+                                 for label, color, p in zip(labels, colors, pores)]
+            pore_params = table("孔结构参数", ["压力选区 (psia)", "阈值压力 (psia)", "渗透率 (mdarcy)", "曲折度"],
+                [[f"{pore_range[0]:.6g} - {pore_range[1]:.6g}", p.threshold_pressure_psia, p.permeability_md, p.tortuosity] for p in pores])
+            figures.append(Figure("孔结构累计体积百分比", "压力 (psia)", "累计体积 (%)", cumulative_series,
+                                  True, params=pore_params))
+
+    if include_fractal:
+        # Same pressure selection and per-sample fit limits as the fractal page.
+        fractal_range = getattr(window, "_current_fractal_pressure_region", lambda: None)() or (400.0, 10000.0)
+        user_ranges = getattr(window, "_fractal_user_ranges", {})
+        fractal_limits = [user_ranges.get(id(result), {}) for result in results]
+        fractals = [calculate_fractal_dimension(result, *fractal_range, user.get("backbone"), user.get("percolation"))
+                    for result, user in zip(results, fractal_limits)]
+
+        def fit_cells(fit):
+            span = f"{fit.lower:.6g} - {fit.upper:.6g}" if math.isfinite(fit.lower) and math.isfinite(fit.upper) else None
+            return [fit.dimension, fit.rms_error, fit.point_count if fit.is_valid else None, span]
+
+        fractal = table("分形维数", ["选区起点 (psia)", "选区终点 (psia)", "阈值压力 (psia)",
+            "骨架形成区 D", "骨架形成区 RMS", "骨架形成区点数", "骨架形成区拟合区间 (psia)",
+            "逾渗区 D", "逾渗区 RMS", "逾渗区点数", "逾渗区拟合区间 (psia)", "计算提示"],
+            [[*fractal_range, f.threshold_pressure_psia, *fit_cells(f.backbone), *fit_cells(f.percolation),
+              f.warning or "有效"] for f in fractals],
+            "分形维数由阈值压力以上进汞体积的双对数斜率得到，两个区间分别拟合。")
+        tables.append(fractal)
+        if include_figures:
+            scaling = []
+            for label, color, f in zip(labels, colors, fractals):
+                keep = np.isfinite(f.pressure) & (f.pressure > 0) & np.isfinite(f.volume) & (f.volume > 0)
+                if not keep.any():
+                    continue
+                scaling.append(Series(label, color, f.pressure[keep].tolist(), f.volume[keep].tolist(), "points"))
+                for fit in (f.backbone, f.percolation):
+                    xs, ys = fit.line()
+                    if len(xs):
+                        scaling.append(Series("", color, xs.tolist(), ys.tolist(), "fit"))
+            fractal_params = table("分形维数参数", ["压力选区 (psia)", "阈值压力 (psia)", "骨架形成区 D", "逾渗区 D"],
+                [[f"{fractal_range[0]:.6g} - {fractal_range[1]:.6g}", f.threshold_pressure_psia,
+                  f.backbone.dimension, f.percolation.dimension] for f in fractals])
+            figures.append(Figure("分形维数", "压力 (psia)", "体积 (mL/g)", scaling, True, params=fractal_params,
+                                  note="点为阈值压力以上的进汞体积，细线为两个区间的拟合线。", log_y=True))
+    if include_core:
+        from .rock_core import (analyze_core, core_headers, ENVELOPE_HEADER, POROSITY_HEADER, PRESSURE_LABEL,
+                                RELATIVE_LABEL, SATURATION_LABEL)
+        from .rock_statistics import (METHODS, analyze_statistics, probability_axis, probability_ticks,
+                                      statistic_headers)
+
+        cores = [analyze_core(result) for result in results]
+        core_rows = [[*core.values, "启用" if r.core_inputs.use_displacement else "关闭",
+                      r.core_inputs.porosity_percent,
+                      "启用" if r.core_inputs.monotone_volume else "关闭"] for r, core in zip(results, cores)]
+        core_table = table("岩心分析", [*core_headers(), "启用排驱压力 Pd", POROSITY_HEADER, ENVELOPE_HEADER], core_rows,
+                           "相对进汞量以各样品首轮最大进汞量为 100%。半进汞量压力按对数压力插值。Pd 未输入时采用建议值"
+                           "（相邻测点增量首次达到 1% 的前一点）并在说明中标注，输入后以输入值为准。汞饱和度仅在输入孔隙度后给出，"
+                           "均质系数为 Pd 以上进汞段的平均喉道半径与 Pd 对应半径之比。")
+        tables.append(core_table)
+        if include_figures:
+            branches = []
+            drawn = [core for core in cores if core.intrusion_x.size]
+            saturation = bool(drawn) and all(core.has_saturation for core in drawn)
+            for label, color, core in zip(labels, colors, cores):
+                intrusion_x, withdrawal_x = core.curves(saturation)
+                if intrusion_x.size:
+                    branches.append(Series(label, color, intrusion_x.tolist(), core.intrusion_mpa.tolist()))
+                if withdrawal_x.size:
+                    branches.append(Series("", color, withdrawal_x.tolist(), core.withdrawal_mpa.tolist(), "dash"))
+            figures.append(Figure("岩心毛管压力曲线", SATURATION_LABEL if saturation else RELATIVE_LABEL,
+                                  PRESSURE_LABEL, branches,
+                                  note="实线为进汞，虚线为退汞。", log_y=True))
+        for method, title in METHODS.items():
+            statistics = [analyze_statistics(r, method) for r in results]
+            tables.append(table(title, statistic_headers(method), [s.rows() for s in statistics]))
+            if include_figures:
+                probability = method == "probability"
+                probability_label, suffixes = probability_axis(statistics) if probability else ("", {})
+                contribution = method == "permeability"
+                series = []
+                for label, color, stat in zip(labels, colors, statistics):
+                    if not stat.x.size:
+                        continue
+                    series.append(Series(label + suffixes.get(stat.saturation, ""), color,
+                                         stat.x.tolist(), stat.y.tolist()))
+                    if contribution and stat.y2 is not None:
+                        series.append(Series("", color, stat.x.tolist(), stat.y2.tolist(), "dash"))
+                by_radius = method in ("radius", "permeability")
+                figures.append(Figure(title, "喉道半径 (μm)" if by_radius else "喉道尺度 Φ",
+                                      probability_label if probability
+                                      else "区间份额 (%)" if contribution else "区间进汞份额 (%)", series,
+                                      note="实线为渗透率贡献，虚线为进汞份额。" if contribution else "",
+                                      log_x=by_radius,
+                                      y_ticks=probability_ticks(s.y for s in statistics) if probability else None))
+    return Report("压汞分析报告", report_subtitle(len(results), version), tables, figures,
                   "本报告使用当前样品参数和各分析页的压力选区。未勾选样品不参与导出；详细点数据见 Excel 工作簿。")
 
 

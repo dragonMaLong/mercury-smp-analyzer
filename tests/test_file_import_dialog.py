@@ -131,3 +131,34 @@ def test_non_windows_picker_matches_native_staging_behavior(importer, monkeypatc
     assert dialog.selected_paths() == [str(importer.first / "existing.SMP")] + (
         [] if folder_only else [str(importer.second / "new.SMP")])
     picker.deleteLater.assert_called_once()
+
+
+def test_name_column_shows_complete_file_names(tmp_path) -> None:
+    from mercury_app.ui.main_window import FileImportDialog, QtGui, QtWidgets
+
+    long_name = "一个非常非常长的样品文件名称-" + "ABCDEFGH-" * 12 + "0001.SMP"
+    for name in ("short.SMP", long_name):
+        (tmp_path / name).write_bytes(b"")
+    dialog = FileImportDialog(initial_dir=tmp_path)
+    dialog.resize(900, 600)
+    dialog.show()
+    QtWidgets.QApplication.processEvents()
+    try:
+        table = dialog.available_table
+        names = [table.item(row, 0).text() for row in range(table.rowCount())]
+        assert long_name in names
+        text_width = QtGui.QFontMetrics(table.font()).horizontalAdvance(long_name)
+        assert table.columnWidth(0) >= text_width
+        # Wider than the view: the remaining columns are reached by scrolling.
+        assert table.columnWidth(0) > table.viewport().width()
+        assert table.horizontalScrollBar().maximum() > 0
+
+        # Short names still fill the free width instead of leaving a gap.
+        dialog.search_edit.setText("short")
+        dialog.resize(1800, 600)
+        QtWidgets.QApplication.processEvents()
+        assert table.horizontalScrollBar().maximum() == 0
+        total = sum(table.columnWidth(column) for column in range(table.columnCount()))
+        assert total == table.viewport().width()
+    finally:
+        dialog.close()

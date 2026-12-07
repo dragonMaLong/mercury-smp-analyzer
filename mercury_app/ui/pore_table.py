@@ -49,7 +49,8 @@ class PoreTableController(QtCore.QObject):
     """
 
     def __init__(self, window, table, numeric_item_class, *, headers=None,
-                 sample_values=None, sort_handler=None):
+                 sample_values=None, sort_handler=None, visible_only=False, orientation_setting=None,
+                 configure_cell=None, parameter_groups=None):
         """``headers`` starts with the sample column; ``sample_values(sample,
         result)`` returns one (number, text) pair per remaining header, and
         ``sort_handler(column)`` sorts the samples by that canonical column.
@@ -60,15 +61,32 @@ class PoreTableController(QtCore.QObject):
         self.table = table
         self.numeric_item_class = numeric_item_class
         self.headers = tuple(headers or PORE_HEADERS)
+        # Group headings occupy display rows only. Sort keys and values keep their metric index.
+        self.parameter_groups = dict(parameter_groups or {})
+        self.parameter_rows = []
+        self._metric_by_row = []
+        self._column_labels = [self.headers[0]]
+        group = None
+        for metric, label in enumerate(self.headers[1:]):
+            if metric in self.parameter_groups:
+                group = self.parameter_groups[metric]
+                self._metric_by_row.append(None)
+            self.parameter_rows.append(len(self._metric_by_row))
+            self._metric_by_row.append(metric)
+            self._column_labels.append(f"{group} · {label}" if group else label)
         self.sample_values = sample_values or self._pore_values
+        self.configure_cell = configure_cell
         self.sort_handler = sort_handler or window._sort_pore_structure_summary
+        self.visible_only = visible_only
+        self.orientation_setting = orientation_setting
         self._refreshing = False
         self._parameter_click = None
         self._layout_signature = None
         self._header_hover = -1
         self.buttons = []
         self.header_views = {}
-        self.table._transposed = bool(window.app_settings.samples_as_columns)
+        self.table._transposed = (window.settings.value(orientation_setting, True, type=bool) if orientation_setting
+                                  else bool(window.app_settings.samples_as_columns))
         self.views = {view.viewport(): view for view in (table, table._frozen_table)}
         for viewport in self.views:
             viewport.installEventFilter(self)
@@ -116,14 +134,18 @@ class PoreTableController(QtCore.QObject):
         self._parameter_click = None
         self._header_hover = -1
         self.table._transposed = enabled
-        self.window.app_settings = replace(self.window.app_settings, samples_as_columns=enabled)
-        self.window.app_settings.save(self.window.settings)
+        if self.orientation_setting:
+            self.window.settings.setValue(self.orientation_setting, enabled)
+        else:
+            self.window.app_settings = replace(self.window.app_settings, samples_as_columns=enabled)
+            self.window.app_settings.save(self.window.settings)
         self.table.horizontalScrollBar().setValue(0)
         self.table.verticalScrollBar().setValue(0)
         self.refresh()
-        # Every result table follows the one shared display setting.
+        if self.orientation_setting:
+            return
         for other in getattr(self.window, "result_table_controllers", ()):
-            if other is not self:
+            if other is not self and not other.orientation_setting:
                 other.set_samples_as_columns(enabled)
 
     def position_buttons(self, *_args):
@@ -152,8 +174,22 @@ class PoreTableController(QtCore.QObject):
             self.sort_handler(column)
 
     def sample_index_for_cell(self, row, column):
+        if self.samples_as_columns and 0 <= row < len(self._metric_by_row) and self._metric_by_row[row] is None:
+            return -1
         sample = column - 1 if self.samples_as_columns else row
         return sample if 0 <= sample < len(self.window.results) else -1
+
+    def rows_with_group_headings(self, rows):
+        if not self.samples_as_columns or not self.parameter_groups:
+            return sorted(rows)
+        selected = set(rows)
+        heading = None
+        for row, metric in enumerate(self._metric_by_row):
+            if metric is None:
+                heading = row
+            elif row in selected and heading is not None:
+                selected.add(heading)
+        return sorted(selected)
 
     def _on_current_cell_changed(self, row, column, _previous_row, _previous_column):
         if self._refreshing:
@@ -194,7 +230,8 @@ class PoreTableController(QtCore.QObject):
         index = self.views[obj].indexAt(event.pos()) if hasattr(event, "pos") else QtCore.QModelIndex()
         if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
             self._parameter_click = ((index.row(), obj.mapToGlobal(event.pos()))
-                                     if index.isValid() and index.column() == 0 and not event.modifiers()
+                    if index.isValid() and index.column() == 0 and self._metric_by_row[index.row()] is not None
+                    and not event.modifiers()
                                      else None)
         elif kind == QtCore.QEvent.MouseMove and self._parameter_click is not None:
             if (obj.mapToGlobal(event.pos()) - self._parameter_click[1]).manhattanLength() >= QtWidgets.QApplication.startDragDistance():
@@ -205,7 +242,7 @@ class PoreTableController(QtCore.QObject):
             if pending and index.isValid() and index.column() == 0 and index.row() == pending[0]:
                 self.table._selection_dragging = False
                 self.table.clearSelection()
-                self.sort_handler(index.row() + 1)
+                self.sort_handler(self._metric_by_row[index.row()] + 1)
                 return True
         elif kind == QtCore.QEvent.MouseButtonDblClick and index.isValid() and index.column() == 0:
             self._parameter_click = None
@@ -226,9 +263,9 @@ class PoreTableController(QtCore.QObject):
         headers = self.headers
         transposed = self.samples_as_columns
         labels = (["参数"] + [window._sample_row_label(result) for result in window.results]
-                  if transposed else list(headers))
-        row_count = len(headers) - 1 if transposed else len(window.results)
-        signature = (transposed, tuple(id(result) for result in window.results))
+                  if transposed else self._column_labels)
+        row_count = len(self._metric_by_row) if transposed else len(window.results)
+        signature = (transposed, headers, tuple(id(result) for result in window.results))
         changed = signature != self._layout_signature
         self._refreshing = True
         previous_blocked = table.blockSignals(True)
@@ -243,7 +280,17 @@ class PoreTableController(QtCore.QObject):
                 table._frozen_table.setColumnHidden(column, column > 0)
                 table.setColumnHidden(column, False)
             if transposed:
-                for row, title in enumerate(headers[1:]):
+                for metric, title in enumerate(headers[1:]):
+                    row = self.parameter_rows[metric]
+                    if metric in self.parameter_groups:
+                        heading = QtWidgets.QTableWidgetItem(self.parameter_groups[metric])
+                        font = table.font()
+                        font.setBold(True)
+                        heading.setFont(font)
+                        heading.setTextAlignment(QtCore.Qt.AlignCenter)
+                        heading.setBackground(QtGui.QColor("#e9eef4"))
+                        heading.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                        table.setItem(row - 1, 0, heading)
                     item = QtWidgets.QTableWidgetItem(title)
                     item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                     item.setToolTip("点击按此参数排序，再次点击反向")
@@ -255,12 +302,24 @@ class PoreTableController(QtCore.QObject):
                     table.setItem(sample, 0, item)
                 for metric, (value, text) in enumerate(self.sample_values(sample, result)):
                     item = self.numeric_item_class(text, value)
+                    if text and text != "—":
+                        item.setToolTip(text)
                     item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
                     item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-                    row, column = (metric, sample + 1) if transposed else (sample, metric + 1)
+                    row, column = (self.parameter_rows[metric], sample + 1) if transposed else (sample, metric + 1)
                     table.setItem(row, column, item)
+                    if self.configure_cell is not None:
+                        self.configure_cell(row, column, headers[metric + 1], result)
             for row in range(row_count):
                 table.setRowHeight(row, 28)
+            if self.visible_only:
+                for row in range(row_count):
+                    hidden = not transposed and row < len(window.visible_results) and not window.visible_results[row]
+                    table.setRowHidden(row, hidden)
+                    table._frozen_table.setRowHidden(row, hidden)
+                if transposed:
+                    for column, visible in enumerate(window.visible_results, start=1):
+                        table.setColumnHidden(column, not visible)
             if changed:
                 metrics = QtGui.QFontMetrics(table.horizontalHeader().font())
                 for column, label in enumerate(labels):

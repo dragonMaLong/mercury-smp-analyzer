@@ -19,6 +19,7 @@ from pyqtgraph.Qt import QT_LIB, QtCore, QtGui, QtWidgets
 
 from mercury_app.core import (
     blank_curve_from_smp,
+    calculate_fractal_dimension,
     calculate_mayer_stowe,
     calculate_pore_structure,
     calculate_microactive,
@@ -32,16 +33,20 @@ from mercury_app.update_checker import DEFAULT_UPDATE_REPOSITORY, UpdateInfo, ch
 from mercury_app.updater import UpdateDownloadError, download_update, launch_update_and_exit
 from mercury_app.ui.plots import (
     DEFAULT_COLORS,
+    FRACTAL_BACKBONE_COLOR,
+    FRACTAL_PERCOLATION_COLOR,
     additional_sample_colors,
     clip_log_curve_to_range,
     link_sample_curve_hover_plots,
     make_plot,
     plot_distribution_multi,
+    plot_fractal_dimension_multi,
     plot_mayer_stowe_multi,
     plot_cumulative_percent_multi,
     plot_pressure_volume_multi,
     set_sample_curve_selected_plots,
     set_sample_curve_hover_plots,
+    update_fractal_fit_items,
 )
 from mercury_app.version import __version__
 from mercury_app.core.export_settings import AppSettings
@@ -51,6 +56,7 @@ from mercury_app.ui.analysis_table import ANALYSIS_HEADERS, analysis_values
 from mercury_app.ui.telemetry_ui import TelemetryUiMixin
 from mercury_app.ui.import_picker import ImportFilePicker
 from mercury_app.ui.native_import_picker import choose_import_files
+from mercury_app.ui.rock_core import RockCorePage
 
 
 APP_NAME = "MIP综合分析-DragonScience"
@@ -62,6 +68,12 @@ UPDATE_REPOSITORY = DEFAULT_UPDATE_REPOSITORY
 AUTO_UPDATE_CHECK_DELAY_MS = 3000
 SUPPORTED_SMP_SUFFIXES = (".smp",)
 DEFAULT_PORE_STRUCTURE_PRESSURE_REGION = (400.0, 10000.0)
+DEFAULT_FRACTAL_PRESSURE_REGION = (400.0, 10000.0)
+FRACTAL_HEADERS = (
+    "样品", "阈值压力 (psia)",
+    "骨架形成区 D", "骨架形成区 RMS", "骨架形成区点数",
+    "逾渗区 D", "逾渗区 RMS", "逾渗区点数",
+)
 
 
 Signal = getattr(QtCore, "Signal", None) or getattr(QtCore, "pyqtSignal")
@@ -906,6 +918,10 @@ class RegionEndpointLineEdit(QtWidgets.QLineEdit):
         super().keyPressEvent(event)
 
 
+def _fractal_cell(value: float, digits: int) -> str:
+    return f"{value:.{digits}f}" if np.isfinite(value) else "—"
+
+
 class PressureRegionEndpointControls(QtCore.QObject):
     """Editable pressure labels with their own lifetime across plot redraws."""
 
@@ -1052,6 +1068,34 @@ class PressureRegionEndpointControls(QtCore.QObject):
         )
 
 
+class ImportFileTable(QtWidgets.QTableWidget):
+    """File list whose name column always shows the complete file name.
+
+    The column is as wide as its longest name; a horizontal scroll bar appears
+    when that exceeds the table, and short names still fill the free width.
+    """
+
+    NAME_COLUMN = 0
+
+    def fit_name_column(self) -> None:
+        header = self.horizontalHeader()
+        content = max(self.sizeHintForColumn(self.NAME_COLUMN), header.sectionSizeHint(self.NAME_COLUMN)) + 12
+        # The other columns resize to their contents lazily, so their current
+        # section sizes may still describe the previous rows.
+        others = sum(
+            max(self.sizeHintForColumn(column), header.sectionSizeHint(column))
+            for column in range(self.columnCount())
+            if column != self.NAME_COLUMN and not self.isColumnHidden(column)
+        )
+        width = max(content, self.viewport().width() - others)
+        if width != header.sectionSize(self.NAME_COLUMN):
+            header.resizeSection(self.NAME_COLUMN, width)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.fit_name_column()
+
+
 class FileImportDialog(QtWidgets.QDialog):
     def __init__(
         self,
@@ -1181,7 +1225,7 @@ class FileImportDialog(QtWidgets.QDialog):
 
     @staticmethod
     def _make_file_table() -> QtWidgets.QTableWidget:
-        table = QtWidgets.QTableWidget(0, 4)
+        table = ImportFileTable(0, 4)
         table.setHorizontalHeaderLabels(["文件名", "格式", "修改时间", "大小"])
         table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
@@ -1191,7 +1235,10 @@ class FileImportDialog(QtWidgets.QDialog):
         table.verticalHeader().setVisible(False)
         table.verticalHeader().setDefaultSectionSize(26)
         table.horizontalHeader().setStretchLastSection(False)
-        table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        # Sized by ImportFileTable.fit_name_column so long names are never elided.
+        table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Fixed)
+        table.setTextElideMode(QtCore.Qt.ElideNone)
+        table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
         table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeToContents)
@@ -1321,6 +1368,7 @@ class FileImportDialog(QtWidgets.QDialog):
         table.setSortingEnabled(table is self.available_table)
         if table is self.available_table:
             table.sortItems(self._available_sort_column, self._available_sort_order)
+        table.fit_name_column()
 
     def _on_available_sort_changed(self, column: int, order) -> None:
         self._available_sort_column = int(column)
@@ -1489,8 +1537,27 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self._pore_structure_update_timer.setSingleShot(True)
         self._pore_structure_update_timer.setInterval(25)
         self._pore_structure_update_timer.timeout.connect(self._update_pore_structure_selection)
+        self.fractal_results = []
+        self.fractal_pressure_region = None
+        # Fit limits as absolute pressures (psia); None follows the data.
+        # Fit limits the user dragged, per sample: id(result) -> {"backbone"/
+        # "percolation": (lower, upper)}.  A missing entry follows the data.
+        self._fractal_user_ranges: dict[int, dict[str, tuple[float, float]]] = {}
+        self._fractal_effective_ranges = (None, None)
+        self._fractal_fit_regions = {}
+        self._fractal_fit_items = {}
+        self._fractal_scaling_refresh_pending = False
+        # The page is only recalculated while it (or its table) is on screen.
+        self._fractal_dirty = True
+        self._fractal_pressure_plot_signature = None
+        self._fractal_update_timer = QtCore.QTimer(self)
+        self._fractal_update_timer.setSingleShot(True)
+        self._fractal_update_timer.setInterval(25)
+        self._fractal_update_timer.timeout.connect(self._update_fractal_selection)
         self.pore_structure_sort_column = -1
         self.pore_structure_sort_ascending = True
+        self.fractal_sort_column = -1
+        self.fractal_sort_ascending = True
         self.analysis_sort_column = -1
         self.analysis_sort_ascending = True
         # SegmentMetrics of the selected pressure range, keyed by id(result).
@@ -1621,6 +1688,20 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             "压力 (psia)",
         )
         self.pore_pressure_endpoints = PressureRegionEndpointControls(self, self.pore_structure_pressure_plot)
+        self.fractal_plot = make_plot(
+            "分形维数",
+            "体积 (mL/g)",
+            "压力 (psia)",
+            legend_position="right",
+            plain_left_axis=True,
+        )
+        self.fractal_pressure_plot = make_plot(
+            "压力 - 累计孔体积",
+            "累计孔体积 (mL/g)",
+            "压力 (psia)",
+        )
+        self.fractal_pressure_endpoints = PressureRegionEndpointControls(self, self.fractal_pressure_plot)
+        self.rock_core_page = RockCorePage(self, NumericTableWidgetItem, PressureRegionEndpointControls)
         for plot in (
             self.distribution_plot,
             self.pressure_plot,
@@ -1629,6 +1710,11 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.mayer_pressure_plot,
             self.pore_structure_percent_plot,
             self.pore_structure_pressure_plot,
+            self.fractal_plot,
+            self.fractal_pressure_plot,
+            self.rock_core_page.plot,
+            self.rock_core_page.pressure_plot,
+            self.rock_core_page.stat_plot,
         ):
             setattr(plot, "_sample_curve_selected_callback", self._select_sample_from_curve)
             setattr(plot, "_sample_curve_hovered_callback", self._set_hovered_sample_row)
@@ -1640,6 +1726,11 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.mayer_pressure_plot,
             self.pore_structure_percent_plot,
             self.pore_structure_pressure_plot,
+            self.fractal_plot,
+            self.fractal_pressure_plot,
+            self.rock_core_page.plot,
+            self.rock_core_page.pressure_plot,
+            self.rock_core_page.stat_plot,
         )
 
         self.plot_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
@@ -1687,6 +1778,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.analysis_tabs.addTab(self.plot_splitter, "孔径分布")
         self.analysis_tabs.addTab(mayer_stowe_page, "Mayer Stowe")
         self.analysis_tabs.addTab(pore_structure_page, "孔结构")
+        self.analysis_tabs.addTab(self._build_fractal_dimension_page(), "分形维数")
+        self.analysis_tabs.addTab(self.rock_core_page, "岩心分析")
 
         side_panel = QtWidgets.QWidget()
         side_layout = QtWidgets.QVBoxLayout(side_panel)
@@ -1856,10 +1949,20 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             sample_values=lambda _sample, result: analysis_values(result, self.segment_metrics.get(id(result))),
             sort_handler=self._sort_analysis_results,
         )
-        self.result_table_controllers = [self.pore_table_controller, self.analysis_table_controller]
+        self.fractal_summary_table = self._make_sample_result_table(
+            FRACTAL_HEADERS, self._sort_fractal_summary, "分形维数")
+        self.fractal_table_controller = PoreTableController(
+            self, self.fractal_summary_table, NumericTableWidgetItem,
+            headers=FRACTAL_HEADERS,
+            sample_values=self._fractal_table_values,
+            sort_handler=self._sort_fractal_summary,
+        )
+        self.result_table_controllers = [
+            self.pore_table_controller, self.analysis_table_controller, self.fractal_table_controller,
+            self.rock_core_page.table_controller]
         self.detail_sample_hover_filters = []
         for table in (self.selected_pore_volume_table, self.pore_structure_summary_table,
-                      self.analysis_result_table):
+                      self.analysis_result_table, self.fractal_summary_table, self.rock_core_page.table):
             hover_filter = SampleRowHoverFilter(table)
             hover_filter.sampleHovered.connect(self._on_sample_table_row_hovered)
             self.detail_sample_hover_filters.append(hover_filter)
@@ -1868,6 +1971,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.detail_tabs.addTab(self.analysis_result_table, "分析结果")
         self.detail_tabs.addTab(self.selected_pore_volume_table, "选区孔容")
         self.detail_tabs.addTab(self.pore_structure_summary_table, "孔结构")
+        self.detail_tabs.addTab(self.fractal_summary_table, "分形维数")
+        self.detail_tabs.addTab(self.rock_core_page.table, "岩心结果")
+        self.analysis_tabs.currentChanged.connect(self._on_fractal_visibility_changed)
+        self.detail_tabs.currentChanged.connect(self._on_fractal_visibility_changed)
+        self.detail_tabs.currentChanged.connect(self._refresh_core_if_open)
+        self.analysis_tabs.currentChanged.connect(self._on_core_tab_changed)
 
         self.left_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.left_splitter.addWidget(sample_panel)
@@ -2253,9 +2362,15 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
         if dialog.exec_() != QtWidgets.QDialog.Accepted:
             return
+        previous = self.app_settings
         self.app_settings = dialog.values()
         self.app_settings.save(self.settings)
         self.pore_table_controller.set_samples_as_columns(self.app_settings.samples_as_columns)
+        rock = [(s.rock_parameters_enabled, s.rock_contact_angle_deg, s.rock_surface_tension_dynes_cm)
+                for s in (previous, self.app_settings)]
+        if rock[0] != rock[1] and self.app_settings.rock_parameters_enabled:
+            self.statusBar().showMessage(
+                f"岩心分析默认参数（{rock[1][1]:g}°、{rock[1][2]:g} dynes/cm）将用于之后导入的文件。", 8000)
 
     def export_xls(self) -> None:
         selected_results = [
@@ -2301,10 +2416,19 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         try:
             # Flush pending selection updates before taking the export snapshot.
-            self.update_metrics()
-            self.update_mayer_stowe()
-            self.update_pore_structure()
-            report = build_report_from_window(self, selected_results, version=APP_VERSION, include_figures=suffix == "pdf")
+            if self.app_settings.export_distribution:
+                self.update_metrics()
+            if self.app_settings.export_mayer:
+                self.update_mayer_stowe()
+            if self.app_settings.export_pore:
+                self.update_pore_structure()
+            report = build_report_from_window(self, selected_results, version=APP_VERSION,
+                                              include_figures=suffix == "pdf",
+                                              include_distribution=self.app_settings.export_distribution,
+                                              include_mayer=self.app_settings.export_mayer,
+                                              include_pore=self.app_settings.export_pore,
+                                              include_core=self.app_settings.export_core,
+                                              include_fractal=self.app_settings.export_fractal)
             if suffix == "pdf":
                 write_pdf(report, file_path)
             else:
@@ -2332,12 +2456,24 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self, "导出完成", f"已导出 {len(selected_results)} 个样品到：\n{file_path}",
         )
 
+    def _load_sample(self, file_path):
+        """Load one file, with the rock-core Washburn parameters when that preference is on."""
+        result = load_smp(file_path)
+        preferences = self.app_settings
+        raw_smp = getattr(result, "raw_smp", None)
+        if not preferences.rock_parameters_enabled or raw_smp is None:
+            return result
+        theta, gamma = preferences.rock_contact_angle_deg, preferences.rock_surface_tension_dynes_cm
+        if np.isclose(theta, raw_smp.adv_contact_angle_deg) and np.isclose(gamma, raw_smp.surface_tension_dynes_cm):
+            return result
+        return calculate_microactive(raw_smp, adv_contact_angle_deg=theta, surface_tension_dynes_cm=gamma)
+
     def load_file(self, file_path: str | Path) -> None:
         self.load_files([file_path])
 
     def load_files(self, file_paths) -> None:
         self._remove_region()
-        self.results = [self._load_file_with_telemetry(file_path, load_smp) for file_path in file_paths]
+        self.results = [self._load_file_with_telemetry(file_path, self._load_sample) for file_path in file_paths]
         self.sample_colors = list(DEFAULT_COLORS)
         self.visible_results = [True] * len(self.results)
         self.active_index = 0
@@ -2348,7 +2484,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         existing_paths = {str(result.metadata.get("file_path", "")).lower() for result in self.results}
         new_results = []
         for file_path in file_paths:
-            result = self._load_file_with_telemetry(file_path, load_smp)
+            result = self._load_file_with_telemetry(file_path, self._load_sample)
             key = str(result.metadata.get("file_path", "")).lower()
             if key not in existing_paths:
                 existing_paths.add(key)
@@ -2406,7 +2542,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 new_results.append(existing)
                 continue
             try:
-                result = self._load_file_with_telemetry(path, load_smp)
+                result = self._load_file_with_telemetry(path, self._load_sample)
             except (OSError, ValueError) as exc:
                 errors.append(f"{path.name}: {exc}")
                 continue
@@ -2489,6 +2625,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.statusBar().showMessage("拖入的 SMP 文件已在列表中。", 5000)
 
     def _redraw_plots(self) -> None:
+        self._refresh_core_if_open()
         self.distribution_curve_data = plot_distribution_multi(
             self.distribution_plot,
             self.results,
@@ -2499,6 +2636,21 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         plot_pressure_volume_multi(self.mayer_pressure_plot, self.results, self.visible_results, self.sample_colors)
         self.update_pore_structure()
         self._apply_active_sample_curve_selection()
+
+    def _on_core_tab_changed(self) -> None:
+        if self.analysis_tabs.currentWidget() is self.rock_core_page:
+            with QtCore.QSignalBlocker(self.detail_tabs):
+                self.detail_tabs.setCurrentWidget(self.rock_core_page.table)
+            self.rock_core_page.refresh()
+            self.rock_core_page.focus_result_section()
+
+    def _core_is_open(self) -> bool:
+        return (self.analysis_tabs.currentWidget() is self.rock_core_page or
+                self.detail_tabs.currentWidget() is self.rock_core_page.table)
+
+    def _refresh_core_if_open(self) -> None:
+        if self._core_is_open():
+            self.rock_core_page.refresh()
 
     def _build_metric_tabs(self, active_index: int | None = None) -> None:
         self._build_metric_tabs_with_options(active_index=active_index, preserve_column_widths=False)
@@ -3027,7 +3179,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         selected = table.selectedIndexes()
         if not selected:
             return
-        rows = sorted({index.row() for index in selected})
+        rows = {index.row() for index in selected}
+        controller = next(c for c in self.result_table_controllers if c.table is table)
+        rows = controller.rows_with_group_headings(rows)
         columns = sorted({0} | {index.column() for index in selected})
         selected_pairs = {(index.row(), index.column()) for index in selected}
         header = [table.horizontalHeaderItem(column).text() for column in columns]
@@ -3082,7 +3236,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.pore_bulk_density_spin = self._pore_double_spin(0.000001, 1000.0, 6)
         self.pore_skeletal_density_spin = self._pore_double_spin(0.000001, 1000.0, 6)
         self.pore_bulk_density_spin.setToolTip("样品包络体积对应的体积密度，用于连通孔隙和渗透率计算。")
-        self.pore_skeletal_density_spin.setToolTip("扣除可进入孔体积后的骨架/真密度，用于曲折度计算。")
+        self.pore_skeletal_density_spin.setToolTip("扣除可进入孔体积后的骨架/真密度；随结果显示和导出。曲折度按原厂报告反推的公式计算，只用到体积密度。")
         density_layout.addRow(self.pore_use_entered_density_check)
         density_layout.addRow("体积密度", self._pore_input_with_unit(self.pore_bulk_density_spin, "g/mL"))
         density_layout.addRow("骨架密度", self._pore_input_with_unit(self.pore_skeletal_density_spin, "g/mL"))
@@ -3290,6 +3444,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self._load_pore_structure_controls(index)
             self.update_pore_structure()
             self._apply_active_sample_curve_selection()
+            if self._core_is_open():
+                self.rock_core_page.highlight_active()
 
     def on_sample_header_clicked(self, section: int) -> None:
         if section == ANGLE_COLUMN:
@@ -3438,6 +3594,11 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.mayer_pressure_plot,
             self.pore_structure_percent_plot,
             self.pore_structure_pressure_plot,
+            self.fractal_plot,
+            self.fractal_pressure_plot,
+            self.rock_core_page.plot,
+            self.rock_core_page.pressure_plot,
+            self.rock_core_page.stat_plot,
         )
 
     def _apply_active_sample_curve_selection(self) -> None:
@@ -3472,6 +3633,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 (self.selected_pore_volume_table, range(self.selected_pore_volume_table.columnCount())),
                 (self.pore_structure_summary_table, ()),
                 (self.analysis_result_table, ()),
+                (self.fractal_summary_table, ()),
+                (self.rock_core_page.table, ()),
             ):
                 previous_block = table.blockSignals(True)
                 try:
@@ -3590,6 +3753,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _replace_sample_result(self, index: int, updated) -> None:
         previous_result = self.results[index]
+        updated.core_inputs = previous_result.core_inputs
         previous_pore_options = self.pore_structure_options.pop(id(previous_result), None)
         self.results[index] = updated
         if previous_pore_options is not None:
@@ -4575,7 +4739,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
         pressure = self._all_pressure_values()
         if pressure.size:
-            pressure_region = self._clamp_pressure_region(pressure_region, pressure)
+            # A collapsed green selection represents zero volume, including while dragging.
+            pressure_region = np.clip(pressure_region, np.min(pressure), np.max(pressure))
 
         self.pressure_region_is_log = self._pressure_log_enabled()
         self._syncing_region_changes = True
@@ -5126,6 +5291,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             )
             self.pore_structure_pressure_region = None
             self._refresh_pore_structure_summary_table()
+            self.request_fractal_update()
             return
 
         if pressure_region is None:
@@ -5161,6 +5327,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.pore_structure_pressure_region = None
             self._add_pore_structure_pressure_region(pressure_region, pressure_values)
         self._refresh_pore_structure_summary_table()
+        if refresh_pressure_plot:
+            self.request_fractal_update()
         self._apply_active_sample_curve_selection()
 
     def _current_pore_structure_pressure_region(self) -> list[float] | None:
@@ -5203,6 +5371,323 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _refresh_pore_structure_summary_table(self) -> None:
         self.pore_table_controller.refresh()
+
+    # ------------------------------------------------------------------
+    # 分形维数 (Fractal Dimension)
+    # ------------------------------------------------------------------
+    def _build_fractal_dimension_page(self) -> QtWidgets.QWidget:
+        page = QtWidgets.QWidget()
+        self.fractal_page = page
+        page_layout = QtWidgets.QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+
+        header = QtWidgets.QWidget()
+        header_layout = QtWidgets.QHBoxLayout(header)
+        header_layout.setContentsMargins(10, 6, 10, 6)
+        header_layout.setSpacing(10)
+        self.fractal_summary_label = QtWidgets.QLabel("—")
+        self.fractal_summary_label.setTextFormat(QtCore.Qt.RichText)
+        self.fractal_summary_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.fractal_summary_label.setWordWrap(True)
+        self.fractal_reset_ranges_button = QtWidgets.QPushButton("默认拟合区间")
+        self.fractal_reset_ranges_button.setToolTip("让当前样品的骨架形成区和逾渗区拟合区间恢复为跟随其数据范围的默认值。")
+        self.fractal_reset_ranges_button.clicked.connect(self._reset_fractal_fit_ranges)
+        header_layout.addWidget(self.fractal_summary_label, 1)
+        header_layout.addWidget(self.fractal_reset_ranges_button, 0, QtCore.Qt.AlignTop)
+        page_layout.addWidget(header)
+
+        self.fractal_plot.setMinimumHeight(0)
+        self.fractal_pressure_plot.setMinimumHeight(0)
+        self.fractal_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.fractal_splitter.addWidget(self.fractal_plot)
+        self.fractal_splitter.addWidget(self.fractal_pressure_plot)
+        self.fractal_splitter.setChildrenCollapsible(True)
+        self.fractal_splitter.setHandleWidth(8)
+        self.fractal_splitter.setStretchFactor(0, 3)
+        self.fractal_splitter.setStretchFactor(1, 2)
+        self.fractal_splitter.setSizes([456, 304])
+        self.fractal_splitter.setStyleSheet(self.plot_splitter.styleSheet())
+        page_layout.addWidget(self.fractal_splitter, 1)
+        return page
+
+    def _fractal_table_values(self, sample: int, _result) -> list[tuple[float, str]]:
+        analysis = self.fractal_results[sample] if sample < len(self.fractal_results) else None
+        if analysis is None:
+            return [(float("nan"), "—")] * (len(FRACTAL_HEADERS) - 1)
+        values = [(analysis.threshold_pressure_psia, _fractal_cell(analysis.threshold_pressure_psia, 2))]
+        for fit in (analysis.backbone, analysis.percolation):
+            values += [
+                (fit.dimension, _fractal_cell(fit.dimension, 3)),
+                (fit.rms_error, _fractal_cell(fit.rms_error, 4)),
+                (float(fit.point_count), str(fit.point_count)),
+            ]
+        return values
+
+    def _sort_fractal_summary(self, column: int) -> None:
+        if not 0 < column < len(FRACTAL_HEADERS):
+            return
+        self.fractal_summary_table.clearSelection()
+        if column == self.fractal_sort_column:
+            self.fractal_sort_ascending = not self.fractal_sort_ascending
+        else:
+            self.fractal_sort_column = int(column)
+            self.fractal_sort_ascending = True
+        values = {
+            id(result): self._fractal_table_values(sample, result)[column - 1][0]
+            for sample, result in enumerate(self.results)
+        }
+        self._sort_samples(lambda result: values.get(id(result), float("nan")), self.fractal_sort_ascending)
+
+    def _fractal_is_on_screen(self) -> bool:
+        return (
+            self.analysis_tabs.currentWidget() is self.fractal_page
+            or self.detail_tabs.currentWidget() is self.fractal_summary_table
+        )
+
+    def request_fractal_update(self) -> None:
+        """Samples, visibility or the active sample changed.
+
+        Redrawing two more plots on every such change is noticeable, so the
+        work is postponed until the fractal page or its table is shown.
+        """
+        if self._fractal_is_on_screen():
+            self.update_fractal_dimension()
+        else:
+            self._fractal_dirty = True
+
+    def _on_fractal_visibility_changed(self, _index: int = -1) -> None:
+        if self._fractal_dirty and self._fractal_is_on_screen():
+            self.update_fractal_dimension()
+
+    def _fractal_pressure_signature(self) -> tuple:
+        return (
+            tuple(id(result) for result in self.results),
+            tuple(bool(value) for value in self.visible_results),
+            tuple(self.sample_colors[: len(self.results)]),
+        )
+
+    def update_fractal_dimension(
+        self,
+        *,
+        refresh_pressure_plot: bool = True,
+        refresh_scaling_plot: bool = True,
+    ) -> None:
+        self._fractal_update_timer.stop()
+        self._fractal_scaling_refresh_pending = False
+        self._fractal_dirty = False
+        pressure_values = self._all_pressure_values()
+        pressure_region = self._current_fractal_pressure_region()
+        signature = self._fractal_pressure_signature()
+        if (
+            refresh_pressure_plot
+            and pressure_region is not None
+            and signature == self._fractal_pressure_plot_signature
+        ):
+            # Only the active sample changed: the lower curves are still valid.
+            refresh_pressure_plot = False
+        if refresh_pressure_plot:
+            self.fractal_pressure_endpoints.detach()
+        if not self.results or pressure_values.size == 0:
+            self.fractal_pressure_endpoints.detach()
+            self.fractal_results = []
+            self._fractal_fit_regions = {}
+            self._fractal_effective_ranges = (None, None)
+            self._fractal_fit_items = plot_fractal_dimension_multi(
+                self.fractal_plot, [], [], self.sample_colors, None
+            )
+            plot_pressure_volume_multi(self.fractal_pressure_plot, [], [], self.sample_colors)
+            self.fractal_pressure_region = None
+            self._fractal_pressure_plot_signature = None
+            self._refresh_fractal_summary()
+            return
+
+        if pressure_region is None:
+            pressure_region = self._clamp_pressure_region(
+                list(DEFAULT_FRACTAL_PRESSURE_REGION), pressure_values
+            )
+        self.fractal_results = self._calculate_fractal_results(*pressure_region)
+        active = self._active_fractal_result()
+        if refresh_scaling_plot:
+            self._fractal_fit_items = plot_fractal_dimension_multi(
+                self.fractal_plot,
+                self.fractal_results,
+                self.visible_results,
+                self.sample_colors,
+                self.active_index if self.results else None,
+            )
+            self._add_fractal_fit_regions()
+        else:
+            update_fractal_fit_items(self._fractal_fit_items, active)
+        # During a drag of the pressure selection, keep the lower plot alive:
+        # rebuilding it would remove the item currently holding the mouse.
+        if refresh_pressure_plot:
+            plot_pressure_volume_multi(
+                self.fractal_pressure_plot,
+                self.results,
+                self.visible_results,
+                self.sample_colors,
+            )
+            self.fractal_pressure_region = None
+            self._add_fractal_pressure_region(pressure_region, pressure_values)
+            self._fractal_pressure_plot_signature = signature
+        self._refresh_fractal_summary()
+        # Re-highlight only what was redrawn here; restyling every plot of the
+        # window on each step of a drag is what made dragging stutter.
+        if refresh_scaling_plot:
+            sample_index = self.active_index if 0 <= self.active_index < len(self.results) else None
+            set_sample_curve_selected_plots(sample_index, self.fractal_plot, self.fractal_pressure_plot)
+
+    def _active_fractal_result(self):
+        if 0 <= self.active_index < len(self.fractal_results):
+            return self.fractal_results[self.active_index]
+        return None
+
+    def _fractal_user_range(self, key: str):
+        """Fit limits the user set for the active sample, None when following the data."""
+        if not 0 <= self.active_index < len(self.results):
+            return None
+        return self._fractal_user_ranges.get(id(self.results[self.active_index]), {}).get(key)
+
+    @property
+    def fractal_backbone_range(self):
+        return self._fractal_user_range("backbone")
+
+    @property
+    def fractal_percolation_range(self):
+        return self._fractal_user_range("percolation")
+
+    def _calculate_fractal_results(self, pressure_min: float, pressure_max: float) -> list:
+        """Every sample has its own fit limits; unset limits follow its own data."""
+        if not self.results:
+            return []
+        loaded = {id(result) for result in self.results}
+        self._fractal_user_ranges = {
+            key: value for key, value in self._fractal_user_ranges.items() if key in loaded
+        }
+        analyses = []
+        for result in self.results:
+            user = self._fractal_user_ranges.get(id(result), {})
+            analyses.append(calculate_fractal_dimension(
+                result, pressure_min, pressure_max, user.get("backbone"), user.get("percolation")
+            ))
+
+        def effective(fit):
+            if np.isfinite(fit.lower) and np.isfinite(fit.upper) and 0 < fit.lower < fit.upper:
+                return (float(fit.lower), float(fit.upper))
+            return None
+
+        active = analyses[self.active_index if 0 <= self.active_index < len(analyses) else 0]
+        # The two regions drawn in the plot belong to the active sample.
+        self._fractal_effective_ranges = (effective(active.backbone), effective(active.percolation))
+        return analyses
+
+    def _current_fractal_pressure_region(self) -> list[float] | None:
+        if self.fractal_pressure_region is None:
+            return None
+        try:
+            left, right = self.fractal_pressure_region.getRegion()
+        except RuntimeError:
+            return None
+        return sorted([10.0 ** float(left), 10.0 ** float(right)])
+
+    def _add_fractal_pressure_region(self, values, pressure_values: np.ndarray) -> None:
+        lo, hi = self._clamp_pressure_region(list(values), pressure_values)
+        region = self._make_selection_region(
+            [float(np.log10(lo)), float(np.log10(hi))],
+            bounds=[
+                float(np.log10(np.nanmin(pressure_values))),
+                float(np.log10(np.nanmax(pressure_values))),
+            ],
+            movable=True,
+        )
+        region.setZValue(9000)
+        region.sigRegionChanged.connect(self._queue_fractal_pressure_update)
+        region.sigRegionChangeFinished.connect(self._queue_fractal_pressure_update)
+        self.fractal_pressure_plot.addItem(region, ignoreBounds=True)
+        self.fractal_pressure_region = region
+        self.fractal_pressure_endpoints.attach(region, pressure_values)
+
+    def _add_fractal_fit_regions(self) -> None:
+        """Backbone limits are two green lines, percolation limits two blue lines."""
+        self._fractal_fit_regions = {}
+        styles = {
+            "backbone": (FRACTAL_BACKBONE_COLOR, DISTRIBUTION_REGION_LINE_HOVER_COLOR, (22, 163, 74)),
+            "percolation": (FRACTAL_PERCOLATION_COLOR, REGION_LINE_HOVER_COLOR, (37, 99, 235)),
+        }
+        for (key, (color, hover_color, rgb)), limits in zip(styles.items(), self._fractal_effective_ranges):
+            if limits is None:
+                continue
+            region = self._make_selection_region(
+                [float(np.log10(limits[0])), float(np.log10(limits[1]))],
+                movable=True,
+                line_color=color,
+                hover_line_color=hover_color,
+                fill_color=(*rgb, 14),
+                hover_fill_color=(*rgb, 30),
+            )
+            region.setZValue(8500 if key == "backbone" else 8400)
+            region.sigRegionChanged.connect(self._on_fractal_fit_region_changed)
+            self.fractal_plot.addItem(region, ignoreBounds=True)
+            self._fractal_fit_regions[key] = region
+
+    def _on_fractal_fit_region_changed(self, region=None) -> None:
+        for key, item in self._fractal_fit_regions.items():
+            if item is not region:
+                continue
+            try:
+                left, right = sorted(float(value) for value in item.getRegion())
+            except RuntimeError:
+                return
+            if 0 <= self.active_index < len(self.results):
+                sample = id(self.results[self.active_index])
+                self._fractal_user_ranges.setdefault(sample, {})[key] = (10.0 ** left, 10.0 ** right)
+        if not self._fractal_update_timer.isActive():
+            self._fractal_update_timer.start()
+
+    def _queue_fractal_pressure_update(self) -> None:
+        # Moving the pressure selection changes Pt and the volume baseline.
+        self._fractal_scaling_refresh_pending = True
+        if not self._fractal_update_timer.isActive():
+            self._fractal_update_timer.start()
+
+    def _update_fractal_selection(self) -> None:
+        if self.fractal_pressure_region is None:
+            return
+        self.update_fractal_dimension(
+            refresh_pressure_plot=False,
+            refresh_scaling_plot=self._fractal_scaling_refresh_pending,
+        )
+
+    def _reset_fractal_fit_ranges(self) -> None:
+        """Back to the default limits for the active sample only."""
+        if 0 <= self.active_index < len(self.results):
+            self._fractal_user_ranges.pop(id(self.results[self.active_index]), None)
+        self.update_fractal_dimension(refresh_pressure_plot=False)
+
+    @staticmethod
+    def _fractal_fit_text(title: str, color: str, fit) -> str:
+        if fit.is_valid:
+            body = f"D = {fit.dimension:.3f}"
+        elif np.isfinite(fit.lower):
+            body = "区间内数据点不足"
+        else:
+            body = "—"
+        return f'<span style="color:{color};font-weight:600;">■ {title}</span> {body}'
+
+    def _refresh_fractal_summary(self) -> None:
+        active = self._active_fractal_result()
+        if active is None or not np.isfinite(active.threshold_pressure_psia):
+            self.fractal_summary_label.setText(active.warning if active is not None and active.warning else "—")
+        else:
+            parts = [
+                self._fractal_fit_text("骨架形成区", FRACTAL_BACKBONE_COLOR, active.backbone),
+                self._fractal_fit_text("逾渗区", FRACTAL_PERCOLATION_COLOR, active.percolation),
+            ]
+            if active.warning:
+                parts.append(active.warning)
+            self.fractal_summary_label.setText("　　".join(parts))
+        self.fractal_table_controller.refresh()
 
     def _clear_mayer_stowe(self) -> None:
         self.mayer_stowe_results = []

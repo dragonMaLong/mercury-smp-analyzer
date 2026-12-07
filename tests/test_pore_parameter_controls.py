@@ -85,7 +85,8 @@ def test_summary_calculated_columns_ignore_overrides_and_sort_all_samples(applic
         for column in (1, 2, 3):
             assert table.horizontalHeaderItem(column).toolTip() == ""
             for row in range(table.rowCount()):
-                assert table.item(row, column).toolTip() == ""
+                # A cell may repeat its own text for truncated columns, but carries no override hint.
+                assert table.item(row, column).toolTip() in ("", table.item(row, column).text())
         window.pore_surface_area_mode_combo.setCurrentIndex(0)
         window.pore_surface_area_spin.setValue(777.)
         window.pore_use_entered_density_check.setChecked(True)

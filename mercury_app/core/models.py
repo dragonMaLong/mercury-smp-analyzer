@@ -6,6 +6,8 @@ from typing import Any
 
 import numpy as np
 
+from .rock_core import CoreInputs
+
 
 PUBLIC_COLUMNS = (
     "pressure",
@@ -40,6 +42,7 @@ class MercuryResult:
     pct_incremental: np.ndarray = field(repr=False)
     is_extrusion: np.ndarray = field(repr=False)
     raw_smp: Any = field(default=None, repr=False)
+    core_inputs: CoreInputs = field(default_factory=CoreInputs, repr=False)
 
     @classmethod
     def from_rows(
