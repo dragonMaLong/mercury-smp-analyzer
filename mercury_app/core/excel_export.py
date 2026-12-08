@@ -12,7 +12,7 @@ from .models import MercuryResult
 
 
 def export_results_xlsx(results: Sequence[MercuryResult], output_path: str | Path, *,
-                        result_tables=None, samples_as_columns: bool = True) -> Path:
+                        result_tables=None, samples_as_columns: bool = True, cavity_tables=None) -> Path:
     """将选中的计算结果导出到一个 Excel 工作簿。"""
     if not results:
         raise ValueError("没有选中的 SMP 结果可导出。")
@@ -43,6 +43,9 @@ def export_results_xlsx(results: Sequence[MercuryResult], output_path: str | Pat
     for table in result_tables or ():
         sheet = workbook.create_sheet(_safe_sheet_name(table.title, used_names))
         _write_analysis_sheet(sheet, table, samples_as_columns, header_fill, header_font)
+    if cavity_tables:
+        _write_cavity_sheet(workbook.create_sheet(_safe_sheet_name("腔喉比数据", used_names)), cavity_tables,
+                            header_fill, header_font)
     for result in results:
         sheet = workbook.create_sheet(_safe_sheet_name(result.metadata.get("file_name") or result.sample_name, used_names))
         _write_result_sheet(sheet, result, header_fill, header_font, title_font, center_alignment)
@@ -90,6 +93,24 @@ def _write_analysis_sheet(sheet, table, samples_as_columns, header_fill, header_
     if table.note:
         sheet.append([])
         sheet.append(["说明", table.note])
+
+
+def _write_cavity_sheet(sheet, tables, header_fill, header_font):
+    """Three columns per sample, since each sample has its own number of rows."""
+    for block, (label, table) in enumerate(tables):
+        column = 1 + 4 * block
+        sheet.cell(1, column, label).font = header_font
+        if table.pressure_range:
+            sheet.cell(1, column + 1, "计算压力范围 {:.6g} - {:.6g} psia".format(*table.pressure_range))
+        for offset, title in enumerate(("孔隙填充百分比 (%)", "腔喉比", "进汞压力 (psia)")):
+            cell = sheet.cell(2, column + offset, title)
+            cell.fill, cell.font = header_fill, header_font
+        for row, values in enumerate(zip(table.percent_filled, table.ratio, table.pressure), start=3):
+            for offset, value in enumerate(values):
+                sheet.cell(row, column + offset, float(value))
+        if table.note:
+            sheet.cell(3, column, table.note)
+    sheet.freeze_panes = "A3"
 
 
 def _analysis_value(value):

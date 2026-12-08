@@ -58,6 +58,7 @@ def test_snapshot_uses_selected_order_and_current_inputs():
     ("distribution", ["选区孔容"], ["孔径分布", "压力 - 累计孔体积"]),
     ("mayer", ["Mayer-Stowe"], ["Mayer-Stowe 增量体积分布", "Mayer-Stowe 累计体积分布"]),
     ("pore", ["孔结构", "孔结构计算参数"], ["孔结构累计体积百分比"]),
+    ("cavity", ["腔喉比"], []),   # this sample has no extrusion branch: the table says so, no figure
     ("fractal", ["分形维数"], ["分形维数"]),
     ("core", ["岩心分析", "矩法 · 半径 r", "矩法 · Φ", "渗透率贡献", "正态概率法"],
      ["岩心毛管压力曲线", "矩法 · 半径 r", "矩法 · Φ", "渗透率贡献", "正态概率法"]),
@@ -65,7 +66,7 @@ def test_snapshot_uses_selected_order_and_current_inputs():
 ])
 def test_export_section_contains_only_its_own_tables_and_figures(section, expected_tables, expected_figures):
     result = sample()
-    flags = {f"include_{key}": key == section for key in ("distribution", "mayer", "pore", "fractal", "core")}
+    flags = {f"include_{key}": key == section for key in ("distribution", "mayer", "pore", "cavity", "fractal", "core")}
     report = build_report_from_window(snapshot_window([result]), [result], **flags)
     assert [t.title for t in report.tables] == ["样品信息", "基础参数", *expected_tables]
     assert [f.title for f in report.figures] == expected_figures
@@ -169,3 +170,26 @@ def test_export_settings_round_trip(tmp_path, qt_runtime):
     assert not restored.export_distribution and restored.export_mayer and not restored.export_pore
     settings.setValue("export/default_format", "unsupported")
     assert AppSettings.from_settings(settings).export_format == "xlsx"
+
+
+def test_xlsx_lists_the_cavity_to_throat_rows_of_each_sample(tmp_path):
+    from openpyxl import load_workbook
+    from mercury_app.core.cavity_throat import calculate_cavity_throat
+    result = sample()
+    report = build_report_from_window(snapshot_window([result]), [result], include_figures=False)
+    expected = calculate_cavity_throat(result)
+    assert report.cavity[0][1].ratio.tolist() == expected.ratio.tolist()
+    path = export_results_xlsx([result], tmp_path / "report.xlsx", result_tables=report.tables[2:],
+                               cavity_tables=report.cavity)
+    workbook = load_workbook(path)
+    summary = next(t for t in report.tables if t.title == "腔喉比")
+    assert summary.columns[0][1][-1] == (expected.note or "有效") and "腔喉比" in workbook.sheetnames
+    sheet = workbook["腔喉比数据"]
+    assert [c.value for c in sheet[2][:3]] == ["孔隙填充百分比 (%)", "腔喉比", "进汞压力 (psia)"]
+    if len(expected.ratio):
+        assert sheet.max_row == 2 + len(expected.ratio)
+        assert sheet["B3"].value == pytest.approx(expected.ratio[0])
+    else:
+        assert sheet["A3"].value == expected.note
+    without = build_report_from_window(snapshot_window([result]), [result], include_figures=False, include_cavity=False)
+    assert without.cavity == []

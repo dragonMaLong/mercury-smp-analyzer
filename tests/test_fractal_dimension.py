@@ -106,10 +106,10 @@ def test_fractal_page_updates_with_selection_and_fit_regions() -> None:
     window = MainWindow()
     window.load_files([SAMPLE_FILE, SAMPLE_FILE])
     window.on_active_tab_changed(0)
-    assert window.analysis_tabs.tabText(3) == "分形维数"
+    assert window.analysis_tabs.tabText(4) == "分形维数"
     # Nothing is calculated until the page (or its table) is shown.
     assert window._fractal_dirty and window.fractal_results == []
-    window.analysis_tabs.setCurrentIndex(3)
+    window.analysis_tabs.setCurrentIndex(4)
     assert not window._fractal_dirty
     assert window.fractal_reset_ranges_button.text() == "默认拟合区间"
     table = window.fractal_summary_table

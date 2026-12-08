@@ -1503,6 +1503,28 @@ def plot_core_curves(plot, samples, x_label, saturation=False):
                       yRange=(np.log10(min(y_bounds)), np.log10(max(y_bounds))), padding=0.04)
 
 
+def plot_cavity_throat(plot, samples):
+    """One line with markers per sample: cavity to throat size ratio against percent porosity filled."""
+    plot.clear()
+    _reset_sample_curve_interactions(plot)
+    plot.setLogMode(x=False, y=False)
+    entries = []
+    x_bounds, y_bounds = [], []
+    for index, name, color, table in samples:
+        x, y = table.percent_filled, table.ratio
+        if not len(x):
+            continue
+        item = plot.plot(x, y, pen=pg.mkPen(color, width=2), symbol="o", symbolSize=6,
+                         symbolBrush=color, symbolPen=pg.mkPen(color))
+        _register_sample_curve(plot, item, sample_index=index, label=name, x_values=x, y_values=y)
+        entries.append((index, item, name))
+        x_bounds.extend((x.min(), x.max()))
+        y_bounds.extend((y.min(), y.max()))
+    _set_sample_legend_entries(plot, entries)
+    if x_bounds:
+        plot.setRange(xRange=(min(x_bounds), max(x_bounds)), yRange=(0.0, max(y_bounds)), padding=0.05)
+
+
 def plot_rock_statistics(plot, samples, method):
     from mercury_app.core.rock_statistics import probability_axis, probability_ticks
 

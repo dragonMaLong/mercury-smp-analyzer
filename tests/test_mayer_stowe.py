@@ -70,7 +70,7 @@ def test_main_window_has_analysis_tabs() -> None:
     window = MainWindow()
     try:
         assert [window.analysis_tabs.tabText(i) for i in range(window.analysis_tabs.count())] == [
-            "孔径分布", "Mayer Stowe", "孔结构", "分形维数", "岩心分析"]
+            "孔径分布", "Mayer Stowe", "孔结构", "腔喉比", "分形维数", "岩心分析"]
         assert window.analysis_tabs.widget(0) is window.plot_splitter
         assert window.analysis_tabs.documentMode() is False
         assert window.analysis_tabs.styleSheet() == ""

@@ -6,7 +6,7 @@ from pathlib import Path
 
 EXPORT_FORMATS = {"xlsx": "Excel 工作簿 (.xlsx)", "pdf": "PDF 报告 (.pdf)"}
 EXPORT_SECTIONS = {"distribution": "孔径分布", "mayer": "Mayer Stowe", "pore": "孔结构",
-                   "fractal": "分形维数", "core": "岩心分析"}
+                   "cavity": "腔喉比", "fractal": "分形维数", "core": "岩心分析"}
 # Rock-core convention: Pc(MPa)·r(μm) = 2σ|cosθ| = 0.735.
 ROCK_CONTACT_ANGLE_DEG = 140.0
 ROCK_SURFACE_TENSION_DYNES_CM = 480.0
@@ -41,6 +41,7 @@ class AppSettings:
     export_distribution: bool = True
     export_mayer: bool = True
     export_pore: bool = True
+    export_cavity: bool = True
 
     @classmethod
     def from_settings(cls, settings, default_directory: Path | None = None) -> "AppSettings":

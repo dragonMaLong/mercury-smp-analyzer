@@ -42,6 +42,8 @@ class MercuryResult:
     pct_incremental: np.ndarray = field(repr=False)
     is_extrusion: np.ndarray = field(repr=False)
     raw_smp: Any = field(default=None, repr=False)
+    # Cumulative volume before the extrusion envelope is applied (same as cum_volume where none is).
+    measured_volume: np.ndarray | None = field(default=None, repr=False)
     core_inputs: CoreInputs = field(default_factory=CoreInputs, repr=False)
 
     @classmethod
@@ -87,6 +89,7 @@ class MercuryResult:
             pct_incremental=column("pct_incremental"),
             is_extrusion=column("is_extrusion"),
             raw_smp=raw_smp,
+            measured_volume=np.asarray([row.get("cum_vol_measured", row["cum_vol"]) for row in rows], dtype=float),
         )
 
     @property

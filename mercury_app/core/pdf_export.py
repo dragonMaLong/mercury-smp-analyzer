@@ -66,6 +66,7 @@ class Report:
     tables: list[Table]
     figures: list[Figure]
     footnote: str = ""
+    cavity: list = field(default_factory=list)  # (sample label, CavityThroatResult); point data for the workbook
 
 
 def _finite_pairs(xs, ys, positive_x=False, positive_y=False):
@@ -393,7 +394,7 @@ def _value(value, digits: int = 6) -> str:
 def build_report_from_window(window, selected_results, version: str = "", *, include_figures: bool = True,
                              include_core: bool = True, include_fractal: bool = True,
                              include_distribution: bool = True, include_mayer: bool = True,
-                             include_pore: bool = True) -> Report:
+                             include_pore: bool = True, include_cavity: bool = True) -> Report:
     """Take a synchronous snapshot of current selections and per-sample inputs.
 
     Recompute using the exact UI functions and current bounds, so a just-dragged
@@ -507,6 +508,29 @@ def build_report_from_window(window, selected_results, version: str = "", *, inc
             figures.append(Figure("孔结构累计体积百分比", "压力 (psia)", "累计体积 (%)", cumulative_series,
                                   True, params=pore_params))
 
+    cavity = []
+    if include_cavity:
+        from .cavity_throat import PERCENT_LABEL, RATIO_LABEL, calculate_cavity_throat
+
+        page = getattr(window, "cavity_page", None)   # holds each sample's calculation pressure range
+        cavity = [(label, calculate_cavity_throat(result, page.range_for(result) if page is not None else None))
+                  for label, result in zip(labels, results)]
+        tables.append(table("腔喉比", ["计算压力范围 (psia)", "数据点数", "腔喉比最小值", "腔喉比最大值", "计算提示"],
+            [["{:.6g} - {:.6g}".format(*t.pressure_range) if t.pressure_range else "完整进汞段", len(t.ratio),
+              t.ratio.min() if len(t.ratio) else None, t.ratio.max() if len(t.ratio) else None, t.note or "有效"]
+             for _, t in cavity],
+            "同一累计体积下退汞对应孔径与进汞对应孔径之比，按 AutoPore V 9600 的算法；逐点数据见 Excel 工作簿的“腔喉比数据”表。"))
+        if include_figures:
+            series = [Series(label, color, t.percent_filled.tolist(), t.ratio.tolist())
+                      for (label, t), color in zip(cavity, colors) if len(t.ratio)]
+            missing = "；".join(f"{label}：{t.note}" for label, t in cavity if t.note)
+            ranged = "；".join(f"{label}：{t.pressure_range[0]:.6g} - {t.pressure_range[1]:.6g} psia"
+                              for label, t in cavity if t.pressure_range)
+            if ranged:
+                missing = f"计算压力范围 {ranged}。" + missing
+            if series:
+                figures.append(Figure("腔喉比", PERCENT_LABEL, RATIO_LABEL, series,
+                                      note="同一累计体积下退汞对应孔径与进汞对应孔径之比；逐点数据见 Excel 工作簿。" + missing))
     if include_fractal:
         # Same pressure selection and per-sample fit limits as the fractal page.
         fractal_range = getattr(window, "_current_fractal_pressure_region", lambda: None)() or (400.0, 10000.0)
@@ -593,7 +617,8 @@ def build_report_from_window(window, selected_results, version: str = "", *, inc
                                       log_x=by_radius,
                                       y_ticks=probability_ticks(s.y for s in statistics) if probability else None))
     return Report("压汞分析报告", report_subtitle(len(results), version), tables, figures,
-                  "本报告使用当前样品参数和各分析页的压力选区。未勾选样品不参与导出；详细点数据见 Excel 工作簿。")
+                  "本报告使用当前样品参数和各分析页的压力选区。未勾选样品不参与导出；详细点数据见 Excel 工作簿。",
+                  cavity)
 
 
 def fit_line(slope, intercept, xs) -> tuple[list[float], list[float]]:

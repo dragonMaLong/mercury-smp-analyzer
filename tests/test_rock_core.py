@@ -310,7 +310,7 @@ def test_sample_edits_visibility_and_exports(tmp_path, monkeypatch):
     p.endpoints.commit()
     expected = (20 * PSI_TO_MPA, 10)
     assert w.result.core_inputs.stat_ranges["radius"] == pytest.approx(expected)
-    assert w.results[0].core_inputs.stat_ranges == {}
+    assert "radius" in w.results[0].core_inputs.stat_ranges   # one selection for all samples
     p.chart_buttons["probability"].click()
     assert p.endpoints.values() == pytest.approx(p.endpoints.bounds)
     assert len(p.stat_plot._sample_legend_graphics_entries) == 2
@@ -368,7 +368,8 @@ def test_sample_edits_visibility_and_exports(tmp_path, monkeypatch):
     assert report.figures[-1].y_label == "累计进汞份额 (%)"
     assert write_pdf(report, tmp_path / "core.pdf") > 0
     p.pressure_region.setRegion(np.log10(p.endpoints.bounds))
-    assert "radius" not in w.result.core_inputs.stat_ranges
+    assert "radius" not in w.result.core_inputs.stat_ranges and p.ranges == {}
+    assert all(r.core_inputs.stat_ranges == {} for r in w.results)
     w.delete_samples([0, 1])
     assert p.table.columnCount() == 1 and p.pressure_region is None
 

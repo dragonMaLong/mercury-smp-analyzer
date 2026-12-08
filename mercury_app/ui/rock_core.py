@@ -35,6 +35,8 @@ class RockCorePage(QtWidgets.QWidget):
         self.stats = {}
         self.cores = {}
         self.pressure_region = None
+        self._drawn = []   # (sample index, id(result)) of the samples the page was last drawn for
+        self.ranges = {}   # method -> (low, high) MPa, shared by all samples; absent = whole intrusion branch
         self._region_owner = None
         self._sort_column = None
         self._sort_ascending = True
@@ -294,18 +296,43 @@ class RockCorePage(QtWidgets.QWidget):
             self.pressure_region = None
         self._region_owner = None
 
-    def _sync_region(self, result):
-        owner = (id(result), self.method) if result is not None and self.method != "core" else None
+    @staticmethod
+    def _branch_bounds(result):
+        """Pressure span (psia) of the branch the statistics use, or None when it has no usable span."""
+        branch = result.pressure[intrusion_statistics_slice(result)]
+        if len(branch) < 2 or not np.all(np.isfinite(branch) & (branch > 0)) or branch[0] >= branch[-1]:
+            return None
+        return float(branch[0]), float(branch[-1])
+
+    def apply_ranges(self):
+        """Give every loaded sample the page's selection of each method, cut to its own measured span."""
+        for result in self.window.results:
+            span = self._branch_bounds(result)
+            ranges = {}
+            for method, (low, high) in self.ranges.items():
+                if span is None:
+                    continue
+                first, last = span[0] * PSI_TO_MPA, span[1] * PSI_TO_MPA
+                cut = (max(low, first), min(high, last))
+                if cut[0] >= cut[1]:
+                    ranges[method] = (low, high)   # no overlap: reported as outside the measured range
+                elif cut != (first, last):
+                    ranges[method] = cut
+            if ranges != result.core_inputs.stat_ranges:
+                result.core_inputs = replace(result.core_inputs, stat_ranges=ranges)
+
+    def _sync_region(self):
+        """One selection per method, shared by all samples and spanning the visible ones."""
+        spans = [span for span in (self._branch_bounds(self.window.results[i]) for i in self.indices) if span]
+        bounds = (min(s[0] for s in spans), max(s[1] for s in spans)) if spans and self.method != "core" else None
+        owner = (self.method, bounds) if bounds else None
         if owner == self._region_owner:
             return
         self._detach_region()
         if owner is None:
             return
-        branch = result.pressure[intrusion_statistics_slice(result)]
-        if len(branch) < 2 or not np.all(np.isfinite(branch) & (branch > 0)) or branch[0] >= branch[-1]:
-            return
-        bounds = np.array([branch[0], branch[-1]])
-        limits = result.core_inputs.stat_ranges.get(self.method)
+        bounds = np.array(bounds)
+        limits = self.ranges.get(self.method)
         values = bounds if limits is None else np.clip(np.asarray(limits) / PSI_TO_MPA, *bounds)
         region = self.window._make_selection_region(np.log10(values), bounds=np.log10(bounds))
         region.setZValue(9000)
@@ -318,8 +345,8 @@ class RockCorePage(QtWidgets.QWidget):
 
     def _range_changed(self):
         # Commit immediately so exports and sample switches always see the plotted interval.
-        result = self.window.result
-        if self._region_owner != (id(result), self.method) or self.pressure_region is None:
+        if (self._region_owner is None or self._region_owner[0] != self.method or self.pressure_region is None
+                or self._drawn != self._shown()):
             return
         low, high = self.endpoints.bounds
         left, right = np.clip(self.endpoints.values(), low, high)
@@ -328,15 +355,17 @@ class RockCorePage(QtWidgets.QWidget):
             left = low
         if np.isclose(right, high, rtol=1e-12, atol=0):
             right = high
-        ranges = dict(result.core_inputs.stat_ranges)
-        if left == low and right == high:
-            ranges.pop(self.method, None)
-        else:
-            ranges[self.method] = (left * PSI_TO_MPA, right * PSI_TO_MPA)
-        if ranges == result.core_inputs.stat_ranges:
+        chosen = None if left == low and right == high else (left * PSI_TO_MPA, right * PSI_TO_MPA)
+        if chosen == self.ranges.get(self.method):
             return
-        result.core_inputs = replace(result.core_inputs, stat_ranges=ranges)
-        self.stats[id(result)][self.method] = analyze_statistics(result, self.method)
+        if chosen is None:
+            self.ranges.pop(self.method, None)
+        else:
+            self.ranges[self.method] = chosen
+        self.apply_ranges()
+        w = self.window
+        for i in self.indices:
+            self.stats[id(w.results[i])][self.method] = analyze_statistics(w.results[i], self.method)
         if not self.range_timer.isActive():
             self.range_timer.start()
 
@@ -352,10 +381,15 @@ class RockCorePage(QtWidgets.QWidget):
         self._show_stat_issue()
         set_sample_curve_selected_plots(self.window.active_index, self.stat_plot)
 
+    def _shown(self):
+        w = self.window
+        return [(i, id(w.results[i])) for i, shown in enumerate(w.visible_results[:len(w.results)]) if shown]
+
     def highlight_active(self):
-        index = self.window.active_index
-        result = self.window.result if index in self.indices else None
-        self._sync_region(result)
+        if self._drawn != self._shown():   # samples were removed, reordered or hidden since the last drawing
+            self.refresh()
+            return
+        self._sync_region()
         self._mark_mean()
         self._show_stat_issue()
 
@@ -412,6 +446,8 @@ class RockCorePage(QtWidgets.QWidget):
         self.range_timer.stop()
         self._detach_region()
         self.indices = [i for i, shown in enumerate(w.visible_results[:len(w.results)]) if shown]
+        self._drawn = [(i, id(w.results[i])) for i in self.indices]
+        self.apply_ranges()
         self.cores = {id(w.results[i]): analyze_core(w.results[i]) for i in self.indices}
         self.stats = {id(w.results[i]): {m: analyze_statistics(w.results[i], m) for m in METHODS}
                       for i in self.indices}

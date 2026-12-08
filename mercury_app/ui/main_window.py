@@ -56,6 +56,7 @@ from mercury_app.ui.analysis_table import ANALYSIS_HEADERS, analysis_values
 from mercury_app.ui.telemetry_ui import TelemetryUiMixin
 from mercury_app.ui.import_picker import ImportFilePicker
 from mercury_app.ui.native_import_picker import choose_import_files
+from mercury_app.ui.cavity_throat import CavityThroatPage
 from mercury_app.ui.rock_core import RockCorePage
 
 
@@ -1702,6 +1703,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
         self.fractal_pressure_endpoints = PressureRegionEndpointControls(self, self.fractal_pressure_plot)
         self.rock_core_page = RockCorePage(self, NumericTableWidgetItem, PressureRegionEndpointControls)
+        self.cavity_page = CavityThroatPage(self, PressureRegionEndpointControls)
         for plot in (
             self.distribution_plot,
             self.pressure_plot,
@@ -1715,6 +1717,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.rock_core_page.plot,
             self.rock_core_page.pressure_plot,
             self.rock_core_page.stat_plot,
+            self.cavity_page.plot,
+            self.cavity_page.pressure_plot,
         ):
             setattr(plot, "_sample_curve_selected_callback", self._select_sample_from_curve)
             setattr(plot, "_sample_curve_hovered_callback", self._set_hovered_sample_row)
@@ -1731,6 +1735,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.rock_core_page.plot,
             self.rock_core_page.pressure_plot,
             self.rock_core_page.stat_plot,
+            self.cavity_page.plot,
+            self.cavity_page.pressure_plot,
         )
 
         self.plot_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
@@ -1778,6 +1784,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.analysis_tabs.addTab(self.plot_splitter, "孔径分布")
         self.analysis_tabs.addTab(mayer_stowe_page, "Mayer Stowe")
         self.analysis_tabs.addTab(pore_structure_page, "孔结构")
+        self.analysis_tabs.addTab(self.cavity_page, "腔喉比")
         self.analysis_tabs.addTab(self._build_fractal_dimension_page(), "分形维数")
         self.analysis_tabs.addTab(self.rock_core_page, "岩心分析")
 
@@ -2422,18 +2429,21 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 self.update_mayer_stowe()
             if self.app_settings.export_pore:
                 self.update_pore_structure()
+            if self.app_settings.export_core:
+                self.rock_core_page.apply_ranges()   # samples imported since the page was last shown
             report = build_report_from_window(self, selected_results, version=APP_VERSION,
                                               include_figures=suffix == "pdf",
                                               include_distribution=self.app_settings.export_distribution,
                                               include_mayer=self.app_settings.export_mayer,
                                               include_pore=self.app_settings.export_pore,
+                                              include_cavity=self.app_settings.export_cavity,
                                               include_core=self.app_settings.export_core,
                                               include_fractal=self.app_settings.export_fractal)
             if suffix == "pdf":
                 write_pdf(report, file_path)
             else:
                 export_results_xlsx(
-                    selected_results, file_path, result_tables=report.tables[2:],
+                    selected_results, file_path, result_tables=report.tables[2:], cavity_tables=report.cavity,
                     samples_as_columns=self.app_settings.samples_as_columns,
                 )
         except Exception as exc:
@@ -2564,6 +2574,10 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         added_colors = iter(additional_sample_colors(
             list(kept_colors.values()), len(new_results) - len(kept_colors)))
         active_result = self.results[self.active_index] if 0 <= self.active_index < len(self.results) else None
+        if not any(id(result) in kept_ids for result in self.results):
+            # A wholly new batch starts from the whole run, like after emptying the list.
+            self.cavity_page.range = None
+            self.rock_core_page.ranges.clear()
         self.results = new_results
         self.sample_colors = [kept_colors[id(result)] if id(result) in kept_colors else next(added_colors)
                               for result in new_results]
@@ -2638,6 +2652,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self._apply_active_sample_curve_selection()
 
     def _on_core_tab_changed(self) -> None:
+        if self.analysis_tabs.currentWidget() is self.cavity_page:
+            self.cavity_page.refresh()
         if self.analysis_tabs.currentWidget() is self.rock_core_page:
             with QtCore.QSignalBlocker(self.detail_tabs):
                 self.detail_tabs.setCurrentWidget(self.rock_core_page.table)
@@ -2649,6 +2665,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 self.detail_tabs.currentWidget() is self.rock_core_page.table)
 
     def _refresh_core_if_open(self) -> None:
+        if self.analysis_tabs.currentWidget() is self.cavity_page:
+            self.cavity_page.refresh()
         if self._core_is_open():
             self.rock_core_page.refresh()
 
@@ -2902,6 +2920,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if not self.results:
             self.sample_colors = list(DEFAULT_COLORS)
             self.pore_structure_options.clear()
+            # A new batch starts from the whole run, not from the previous batch's selection.
+            self.cavity_page.range = None
+            self.rock_core_page.ranges.clear()
 
         target_index = next(
             (index for index, result in enumerate(self.results) if result is active_result),
@@ -3446,6 +3467,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self._apply_active_sample_curve_selection()
             if self._core_is_open():
                 self.rock_core_page.highlight_active()
+            if self.analysis_tabs.currentWidget() is self.cavity_page:
+                self.cavity_page.highlight_active()
 
     def on_sample_header_clicked(self, section: int) -> None:
         if section == ANGLE_COLUMN:
@@ -3599,6 +3622,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.rock_core_page.plot,
             self.rock_core_page.pressure_plot,
             self.rock_core_page.stat_plot,
+            self.cavity_page.plot,
+            self.cavity_page.pressure_plot,
         )
 
     def _apply_active_sample_curve_selection(self) -> None:

@@ -116,7 +116,10 @@ def _subtract_blank(rows: list[dict[str, float]], blank: BlankCurve | None, mass
         return
     scale = 1.0 if blank.per_gram else 1.0 / mass
     for index, row in enumerate(rows):
-        row["cum_vol"] -= blank_curve_value(blank, row["pressure"], bool(row["is_extrusion"])) * scale
+        offset = blank_curve_value(blank, row["pressure"], bool(row["is_extrusion"])) * scale
+        row["cum_vol"] -= offset
+        if "cum_vol_measured" in row:
+            row["cum_vol_measured"] -= offset
         row["incr_vol"] = row["cum_vol"] - rows[index - 1]["cum_vol"] if index else 0.0
 
 
@@ -305,7 +308,7 @@ def _build_rows(
                 continue
             hp_valid_started = True
 
-        cumulative = point.capacitance_pF * k / 1000.0 / mass
+        cumulative = measured = point.capacitance_pF * k / 1000.0 / mass
         if previous_capacitance is None:
             incremental = 0.0
         else:
@@ -320,6 +323,7 @@ def _build_rows(
                 "pressure": pressure,
                 "diameter": _washburn(pressure, theta, gamma),
                 "cum_vol": cumulative,
+                "cum_vol_measured": measured,   # before the extrusion envelope
                 "incr_vol": incremental,
                 "is_extrusion": 1.0 if is_extrusion else 0.0,
             }
