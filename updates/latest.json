@@ -1,39 +1,39 @@
 {
-  "version": "v1.1.8",
-  "release_name": "MIP综合分析-DragonScience v1.1.8",
-  "asset_name": "MIP-DragonScience-v1.1.8.exe",
-  "release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.1.8",
-  "download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.1.8/MIP-DragonScience-v1.1.8.exe",
-  "github_release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.1.8",
-  "github_download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.1.8/MIP-DragonScience-v1.1.8.exe",
-  "gitee_release_url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/tag/v1.1.8",
+  "version": "v1.1.9",
+  "release_name": "MIP综合分析-DragonScience v1.1.9",
+  "asset_name": "MIP-DragonScience-v1.1.9.exe",
+  "release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.1.9",
+  "download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe",
+  "github_release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.1.9",
+  "github_download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe",
+  "gitee_release_url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/tag/v1.1.9",
   "gitee_download_parts": [
     {
-      "name": "MIP-DragonScience-v1.1.8.exe.part01",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.8/MIP-DragonScience-v1.1.8.exe.part01",
-      "size": 23442052,
-      "sha256": "BB6B1293F628F283CB0F961C63983CFC076790B64839E4847B63ADA41D2F4B7C"
+      "name": "MIP-DragonScience-v1.1.9.exe.part01",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part01",
+      "size": 23446806,
+      "sha256": "EF3B45D1A1C2FD358750FC75350E02F6B7B5C6780E2D8D88933E9C0B16A2CCC0"
     },
     {
-      "name": "MIP-DragonScience-v1.1.8.exe.part02",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.8/MIP-DragonScience-v1.1.8.exe.part02",
-      "size": 23442052,
-      "sha256": "ED976034DEF0265F277511A013FA4A7212F1509DC42BE0EAD3BB6DBA6FD748C0"
+      "name": "MIP-DragonScience-v1.1.9.exe.part02",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part02",
+      "size": 23446806,
+      "sha256": "384956261CBE6D7C12C7FE38C664D279EF62279F5D94C84B25791ACD6A7CC340"
     },
     {
-      "name": "MIP-DragonScience-v1.1.8.exe.part03",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.8/MIP-DragonScience-v1.1.8.exe.part03",
-      "size": 23442052,
-      "sha256": "BC0C06E30FCC9ECCC97AD1E9571CB81BD63A564FBB277D14F7DE97C98CDC1EB3"
+      "name": "MIP-DragonScience-v1.1.9.exe.part03",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part03",
+      "size": 23446806,
+      "sha256": "4D739AEEE67D647428D644B64770C15F259EB69177025F423A244DBE2CF251A4"
     },
     {
-      "name": "MIP-DragonScience-v1.1.8.exe.part04",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.8/MIP-DragonScience-v1.1.8.exe.part04",
-      "size": 23442052,
-      "sha256": "BD51F5647C6086ECA3A1072E55873CCE93AE8C06571B751DEE1814CA907D97A4"
+      "name": "MIP-DragonScience-v1.1.9.exe.part04",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part04",
+      "size": 23446803,
+      "sha256": "2EC55C6C845D3EC4A8B7D05ACBB93DCCB172531E9533D8EB5B758A4F090D415E"
     }
   ],
-  "release_notes": "解决了若干bug\n",
-  "published_at": "2026-12-07",
-  "sha256": "BEDF9028E0EF88920FB1E59FBADEBA82C045ACB9355EAEB47478D0CBC6E6FF8D"
+  "release_notes": "新增腔喉比标签页\n",
+  "published_at": "2026-12-08",
+  "sha256": "D5FA9F2434C7EF642434230DCD4918BD3B917D99F1954C68DF7B879780A20C03"
 }
