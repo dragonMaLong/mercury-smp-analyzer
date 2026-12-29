@@ -9,6 +9,7 @@ import numpy as np
 import pyqtgraph as pg
 from scipy.interpolate import Akima1DInterpolator
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets, isQObjectAlive
+from mercury_app.i18n import tr
 
 
 pg.setConfigOptions(antialias=True, useOpenGL=False)
@@ -170,7 +171,7 @@ class _LegendToggleButton(QtWidgets.QToolButton):
         self.setAutoRaise(True)
         self.setFixedSize(24, 22)
         self.setCursor(QtCore.Qt.PointingHandCursor)
-        self.setToolTip("隐藏图例")
+        self.setToolTip(tr("隐藏图例"))
         self._press_global_pos: QtCore.QPoint | None = None
         self._press_button_pos: QtCore.QPoint | None = None
         self._dragging_button = False
@@ -446,7 +447,7 @@ def _apply_plot_legend_visibility(plot: pg.PlotWidget) -> None:
     if button is not None:
         button.blockSignals(True)
         button.setChecked(bool(visible))
-        button.setToolTip("隐藏图例" if visible else "显示图例")
+        button.setToolTip(tr("隐藏图例") if visible else tr("显示图例"))
         button.blockSignals(False)
         _position_legend_toggle_button(plot)
         button.update()
@@ -1393,7 +1394,7 @@ def plot_cumulative_percent_multi(
         x_values = x_values[finite]
         y_values = y_values[finite]
         color = colors[index % len(colors)]
-        label = str(getattr(analysis, "sample_name", "") or f"样品 {index + 1}")
+        label = str(getattr(analysis, "sample_name", "") or tr("样品 {0}", index + 1))
         curve_x, curve_y = smooth_log_distribution_curve(x_values, y_values)
         curve_y = np.clip(curve_y, 0.0, 100.0)
         item = plot.plot(
@@ -1460,7 +1461,7 @@ def plot_cumulative_percent_multi(
         symbolSize=11,
         symbolPen=pg.mkPen("#2563eb", width=1.5),
         symbolBrush=pg.mkBrush("#ffffff"),
-        name=f"阈值压力：{threshold:,.2f} psia",
+        name=tr("阈值压力：{0:,.2f} psia", threshold),
     )
 
 
@@ -1534,10 +1535,10 @@ def plot_rock_statistics(plot, samples, method):
     plot.clear()
     _reset_sample_curve_interactions(plot)
     plot.setLogMode(x=by_radius, y=False)
-    plot.setLabel("bottom", "喉道半径 (μm)" if by_radius else "喉道尺度 Φ")
+    plot.setLabel("bottom", tr("喉道半径 (μm)") if by_radius else tr("喉道尺度 Φ"))
     probability_label, suffixes = probability_axis([stats for *_, stats in samples]) if probability else ("", {})
     plot.setLabel("left", probability_label if probability
-                  else "渗透率贡献（实线）/ 进汞份额（虚线） (%)" if contribution else "区间进汞份额 (%)")
+                  else tr("渗透率贡献（实线）/ 进汞份额（虚线） (%)") if contribution else tr("区间进汞份额 (%)"))
     axis = plot.getAxis("left")
     axis._probability_percent = probability
     axis.enableAutoSIPrefix(False)
@@ -1599,7 +1600,7 @@ def plot_fractal_dimension_multi(
         x_values = x_values[finite]
         y_values = y_values[finite]
         color = colors[index % len(colors)]
-        label = str(getattr(analysis, "sample_name", "") or f"样品 {index + 1}")
+        label = str(getattr(analysis, "sample_name", "") or tr("样品 {0}", index + 1))
         # Points only: the fitted lines must stay readable on top of the data,
         # also when the active sample is highlighted.
         connector_color = QtGui.QColor(color)
@@ -1660,7 +1661,7 @@ def plot_fractal_dimension_multi(
                 symbolSize=11,
                 symbolPen=pg.mkPen("#2563eb", width=1.5),
                 symbolBrush=pg.mkBrush("#ffffff"),
-                name=f"阈值压力：{threshold:,.2f} psia",
+                name=tr("阈值压力：{0:,.2f} psia", threshold),
             )
     return fit_items
 
@@ -1684,7 +1685,16 @@ def plot_distribution_multi(
     results,
     visible: list[bool],
     colors: list[str],
+    branches=None,
+    y_mode: str = "log",
+    x_mode: str = "diameter",
 ) -> list[dict[str, np.ndarray] | None]:
+    """Draw the differential distribution of every visible sample.
+
+    ``branches[i]`` is (show intrusion, show extrusion) for sample i; intrusion only
+    when omitted.  Extrusion is dashed with triangles.  Returns the intrusion curve data
+    of each sample that shows it (None otherwise), which the selection overlay uses.
+    """
     plot.clear()
     _reset_sample_curve_interactions(plot)
     plot.setLogMode(x=False, y=False)
@@ -1696,47 +1706,54 @@ def plot_distribution_multi(
         if index >= len(visible) or not visible[index]:
             continue
         color = colors[index % len(colors)]
-        data = distribution_plot_data(result)
-        curve_data_by_index[index] = data
+        show_intrusion, show_extrusion = (
+            branches[index] if branches is not None and index < len(branches) else (True, False))
         label = _legend_name(result)
-        curve_item = plot.plot(
-            data["curve_x"],
-            data["curve_y"],
-            pen=pg.mkPen(color, width=2),
-            name=label,
-        )
-        point_item = plot.plot(
-            data["x"],
-            data["y"],
-            pen=None,
-            symbol="o",
-            symbolSize=5,
-            symbolPen=pg.mkPen(color, width=1),
-            symbolBrush=pg.mkBrush("#ffffff"),
-        )
-        _link_visibility(curve_item, point_item)
-        _register_sample_curve(
-            plot,
-            curve_item,
-            sample_index=index,
-            label=label,
-            x_values=data["curve_x"],
-            y_values=data["curve_y"],
-        )
-        _register_sample_curve(
-            plot,
-            point_item,
-            sample_index=index,
-            label=label,
-            x_values=data["x"],
-            y_values=data["y"],
-        )
-        legend_entries.append((index, curve_item, label))
-        if data["x"].size:
-            all_x.append(data["x"])
-            all_y.append(data["y"])
+        legend_item = None
+        for extrusion in (False, True):
+            if not (show_extrusion if extrusion else show_intrusion):
+                continue
+            data = distribution_plot_data(result, y_mode=y_mode, x_mode=x_mode, extrusion=extrusion)
+            if not extrusion:
+                curve_data_by_index[index] = data
+            elif not data["x"].size:
+                continue
+            pen = pg.mkPen(color, width=2)
+            if extrusion:
+                pen.setStyle(QtDashLine())
+            curve_item = plot.plot(data["curve_x"], data["curve_y"], pen=pen,
+                                   name=label if legend_item is None else None)
+            point_item = plot.plot(
+                data["x"],
+                data["y"],
+                pen=None,
+                symbol="t" if extrusion else "o",
+                symbolSize=6 if extrusion else 5,
+                symbolPen=pg.mkPen(color, width=1),
+                symbolBrush=pg.mkBrush("#ffffff"),
+            )
+            if legend_item is None:
+                legend_item = curve_item
+                _link_visibility(curve_item, point_item)
+            else:   # the legend entry of the sample shows and hides both branches
+                _link_visibility(legend_item, curve_item, point_item)
+            for item, key_x, key_y in ((curve_item, "curve_x", "curve_y"), (point_item, "x", "y")):
+                _register_sample_curve(
+                    plot,
+                    item,
+                    sample_index=index,
+                    label=label,
+                    x_values=data[key_x],
+                    y_values=data[key_y],
+                )
+            if data["x"].size:
+                all_x.append(data["x"])
+                all_y.append(data["y"])
+        if legend_item is not None:
+            legend_entries.append((index, legend_item, label))
 
-    plot.setLabel("bottom", "孔径 (nm)")
+    plot.setLabel("bottom", tr(DISTRIBUTION_X_MODES.get(x_mode, DISTRIBUTION_X_MODES["diameter"])))
+    plot.setLabel("left", tr(DISTRIBUTION_Y_MODES.get(y_mode, DISTRIBUTION_Y_MODES["log"])))
     _set_sample_legend_entries(plot, legend_entries)
     plot.setLogMode(x=True, y=False)
     x_values = np.concatenate(all_x) if all_x else np.array([])
@@ -1778,7 +1795,7 @@ def plot_mayer_stowe_multi(
         cumulative = cumulative[finite]
         incremental = incremental[finite]
         color = colors[index % len(colors)]
-        label = str(getattr(analysis, "sample_name", "") or f"样品 {index + 1}")
+        label = str(getattr(analysis, "sample_name", "") or tr("样品 {0}", index + 1))
 
         cumulative_curve_x, cumulative_curve_y = smooth_log_distribution_curve(
             x_values,
@@ -1879,15 +1896,42 @@ def _link_visibility(primary_item, *linked_items) -> None:
     primary_item.setVisible = set_visible
 
 
-def distribution_plot_data(result) -> dict[str, np.ndarray]:
-    mask = (
-        np.isfinite(result.diameter)
-        & (result.diameter > 0)
-        & np.isfinite(result.log_diff_intrusion)
-        & (result.is_extrusion < 0.5)
-    )
-    x_values = result.diameter[mask]
-    y_values = np.maximum(result.log_diff_intrusion[mask], 0.0)
+# Ordinate and abscissa choices of the distribution plot, in menu order.
+DISTRIBUTION_Y_MODES = {
+    "log": "dV/dlogD (mL/g)",
+    "linear": "dV/dD (mL/g/nm)",
+    "pressure": "dV/dP (mL/g/psia)",
+}
+DISTRIBUTION_X_MODES = {"diameter": "孔径 (nm)", "pressure": "压力 (psia)"}
+
+
+def distribution_values(result, y_mode: str = "log", extrusion: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """(row mask, ordinate of every row) of one branch in the chosen display mode.
+
+    The stored derivatives are taken along increasing volume, so they are negative on
+    the extrusion branch; the sign is turned there so both branches read as pore volume
+    per unit of the abscissa.  dV/dP follows from dV/dD with |dD/dP| = D/P (Washburn).
+    Values below zero are drawn as zero, as the intrusion distribution always was.
+    """
+    diameter, pressure = result.diameter, result.pressure
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if y_mode == "linear":
+            values = result.diff_intrusion
+        elif y_mode == "pressure":
+            values = result.diff_intrusion * diameter / pressure
+        else:
+            values = result.log_diff_intrusion
+    branch = result.is_extrusion >= 0.5 if extrusion else result.is_extrusion < 0.5
+    mask = (np.isfinite(diameter) & (diameter > 0) & np.isfinite(pressure) & (pressure > 0)
+            & np.isfinite(values) & branch)
+    return mask, np.maximum(-values if extrusion else values, 0.0)
+
+
+def distribution_plot_data(result, y_mode: str = "log", x_mode: str = "diameter",
+                           extrusion: bool = False) -> dict[str, np.ndarray]:
+    mask, values = distribution_values(result, y_mode, extrusion)
+    x_values = (result.pressure if x_mode == "pressure" else result.diameter)[mask]
+    y_values = values[mask]
     order = np.argsort(x_values)
     ordered_x = x_values[order]
     ordered_y = y_values[order]
@@ -1972,7 +2016,7 @@ def QtDashLine():
 
 
 def _legend_name(result) -> str:
-    return str(result.metadata.get("file_name") or result.sample_name or "样品")
+    return str(result.metadata.get("file_name") or result.sample_name or tr("样品"))
 
 
 def smooth_log_distribution_curve(x_values: np.ndarray, y_values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

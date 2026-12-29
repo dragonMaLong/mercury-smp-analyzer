@@ -7,17 +7,21 @@ import math
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from mercury_app.core import summary_metrics
+from mercury_app.i18n import tr
 
 
 PORE_HEADERS = (
     "样品", "压汞比表面积 (m²/g)", "体积密度 (g/mL)", "骨架密度 (g/mL)",
     "渗透率 (mdarcy)", "阈值压力 (psia)", "特征长度 (nm)",
     "传导形成因子", "曲折因子", "曲折度",
+    "填充压力界限 (psia)", "粒间孔隙率 (%)", "颗粒内孔隙率 (%)",
 )
 _PORE_ATTRIBUTES = (
     ("permeability_md", 4), ("threshold_pressure_psia", 2),
     ("characteristic_length_nm", 2), ("conductivity_formation_factor", 4),
     ("tortuosity_factor", 4), ("tortuosity", 4),
+    ("interparticle_pressure_limit_psia", 2),
+    ("interparticle_porosity_percent", 4), ("intraparticle_porosity_percent", 4),
 )
 
 
@@ -65,7 +69,7 @@ class PoreTableController(QtCore.QObject):
         self.parameter_groups = dict(parameter_groups or {})
         self.parameter_rows = []
         self._metric_by_row = []
-        self._column_labels = [self.headers[0]]
+        self._column_groups = [None]
         group = None
         for metric, label in enumerate(self.headers[1:]):
             if metric in self.parameter_groups:
@@ -73,7 +77,7 @@ class PoreTableController(QtCore.QObject):
                 self._metric_by_row.append(None)
             self.parameter_rows.append(len(self._metric_by_row))
             self._metric_by_row.append(metric)
-            self._column_labels.append(f"{group} · {label}" if group else label)
+            self._column_groups.append(group)
         self.sample_values = sample_values or self._pore_values
         self.configure_cell = configure_cell
         self.sort_handler = sort_handler or window._sort_pore_structure_summary
@@ -106,7 +110,7 @@ class PoreTableController(QtCore.QObject):
             button.setIcon(transpose_icon())
             button.setIconSize(QtCore.QSize(18, 18))
             button.setCursor(QtCore.Qt.PointingHandCursor)
-            button.setAccessibleName("结果表方向")
+            button.setAccessibleName(tr("结果表方向"))
             button.clicked.connect(self.toggle)
             header.transpose_button = button
             self.buttons.append((header, button))
@@ -157,8 +161,8 @@ class PoreTableController(QtCore.QObject):
                 size = max(16, min(22, header.height() - 2))
                 button.setGeometry(header.sectionViewportPosition(0) + header.sectionSize(0) - size - 7,
                                    max(1, (header.height() - size) // 2), size, size)
-                target = "行" if self.samples_as_columns else "列"
-                button.setToolTip(f"结果表方向：切换为样品作为{target}")
+                target = tr("行") if self.samples_as_columns else tr("列")
+                button.setToolTip(tr("结果表方向：切换为样品作为{0}", target))
                 button.show()
                 button.raise_()
             except RuntimeError:
@@ -260,12 +264,13 @@ class PoreTableController(QtCore.QObject):
     def refresh(self):
         table = self.table
         window = self.window
-        headers = self.headers
+        headers = tuple(tr(header) for header in self.headers)  # shown; self.headers are the keys
         transposed = self.samples_as_columns
-        labels = (["参数"] + [window._sample_row_label(result) for result in window.results]
-                  if transposed else self._column_labels)
+        labels = ([tr("参数")] + [window._sample_row_label(result) for result in window.results]
+                  if transposed else [f"{tr(group)} · {label}" if group else label
+                                      for group, label in zip(self._column_groups, headers)])
         row_count = len(self._metric_by_row) if transposed else len(window.results)
-        signature = (transposed, headers, tuple(id(result) for result in window.results))
+        signature = (transposed, headers, tuple(id(result) for result in window.results))  # headers carry the language
         changed = signature != self._layout_signature
         self._refreshing = True
         previous_blocked = table.blockSignals(True)
@@ -283,7 +288,7 @@ class PoreTableController(QtCore.QObject):
                 for metric, title in enumerate(headers[1:]):
                     row = self.parameter_rows[metric]
                     if metric in self.parameter_groups:
-                        heading = QtWidgets.QTableWidgetItem(self.parameter_groups[metric])
+                        heading = QtWidgets.QTableWidgetItem(tr(self.parameter_groups[metric]))
                         font = table.font()
                         font.setBold(True)
                         heading.setFont(font)
@@ -293,7 +298,7 @@ class PoreTableController(QtCore.QObject):
                         table.setItem(row - 1, 0, heading)
                     item = QtWidgets.QTableWidgetItem(title)
                     item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-                    item.setToolTip("点击按此参数排序，再次点击反向")
+                    item.setToolTip(tr("点击按此参数排序，再次点击反向"))
                     table.setItem(row, 0, item)
             for sample, result in enumerate(window.results):
                 if not transposed:
@@ -309,7 +314,7 @@ class PoreTableController(QtCore.QObject):
                     row, column = (self.parameter_rows[metric], sample + 1) if transposed else (sample, metric + 1)
                     table.setItem(row, column, item)
                     if self.configure_cell is not None:
-                        self.configure_cell(row, column, headers[metric + 1], result)
+                        self.configure_cell(row, column, self.headers[metric + 1], result)
             for row in range(row_count):
                 table.setRowHeight(row, 28)
             if self.visible_only:

@@ -210,8 +210,8 @@ class NativePickerWindowsTests(unittest.TestCase):
         self.assertEqual(captured[-1].references, 0, "Unadvise/Release must relinquish both event interfaces")
         self.assertFalse(configuration["options"] & 0x20, "PICKFOLDERS would hide supported files")
         self.assertTrue(configuration["options"] & 0x200, "Adding multiple files must stay available")
-        self.assertEqual(configuration["filters"], (("支持的 SMP 文件", "*.smp"),))
-        self.assertEqual(configuration["title"], "选择 SMP 文件夹")
+        self.assertEqual(configuration["filters"], (("支持的压汞文件", "*.smp"),))
+        self.assertEqual(configuration["title"], "选择压汞文件夹")
         self.assertEqual(configuration["accept_label"], "添加")
         self.assertEqual(configuration["folder_button"], (picker._FOLDER_BUTTON, "选择文件夹"))
         return result, captured[-1], calls

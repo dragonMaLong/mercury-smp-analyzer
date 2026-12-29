@@ -6,6 +6,7 @@ import numpy as np
 
 from .models import MercuryResult
 from .pore_structure import _calculated_threshold_pressure, _intrusion_data
+from mercury_app.i18n import tr
 
 
 # AutoPore reports a dimension from as few as two points in a region.
@@ -83,17 +84,17 @@ def calculate_fractal_dimension(
 
     pressure, volume, _diameter = _intrusion_data(result)
     if pressure.size < 3:
-        return _empty_result(result.sample_name, "有效进汞数据点不足。")
+        return _empty_result(result.sample_name, tr("有效进汞数据点不足。"))
 
     lo = float(pressure[0] if pressure_min is None else pressure_min)
     hi = float(pressure[-1] if pressure_max is None else pressure_max)
     if not (np.isfinite(lo) and np.isfinite(hi)):
-        return _empty_result(result.sample_name, "压力选区无效。")
+        return _empty_result(result.sample_name, tr("压力选区无效。"))
     lo, hi = sorted((lo, hi))
     lo = max(lo, float(pressure[0]))
     hi = min(hi, float(pressure[-1]))
     if lo >= hi:
-        return _empty_result(result.sample_name, "压力选区内没有进汞数据。")
+        return _empty_result(result.sample_name, tr("压力选区内没有进汞数据。"))
 
     threshold_is_calculated = not (
         threshold_pressure_psia is not None
@@ -119,7 +120,7 @@ def calculate_fractal_dimension(
             pressure=x,
             volume=y,
             threshold_is_calculated=threshold_is_calculated,
-            warning="阈值压力以上没有可用数据点。",
+            warning=tr("阈值压力以上没有可用数据点。"),
         )
 
     default_backbone, default_percolation = default_fractal_ranges(x)

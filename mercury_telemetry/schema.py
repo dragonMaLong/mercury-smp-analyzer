@@ -10,12 +10,12 @@ SCHEMA_VERSION = 1
 APP_ID = "mercury_smp"
 MAX_BATCH_EVENTS = 30
 MAX_BODY_BYTES = 65536
-EXTENSIONS = {"smp", "other"}
-PARSERS = {"micromeritics", "unknown"}
+EXTENSIONS = {"smp", "prm", "other"}
+PARSERS = {"micromeritics", "quantachrome", "unknown"}
 FEATURES = {"pore_distribution", "mayer_stowe", "pore_structure", "sample_info", "selected_pore_volume"}
 # Instrument family of an imported file, derived by the app from the parsed file
 # (never the file name or any user text).  Optional so older clients stay valid.
-INSTRUMENTS = {"autopore_v", "autopore_iv", "autopore_other", "micromeritics_other", "other"}
+INSTRUMENTS = {"autopore_v", "autopore_iv", "autopore_other", "micromeritics_other", "quantachrome", "other"}
 MAX_SESSION_SECONDS = 30 * 86400
 
 

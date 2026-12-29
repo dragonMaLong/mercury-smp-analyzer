@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from .update_checker import UpdateInfo, UpdatePart
+from mercury_app.i18n import tr
 
 
 ProgressCallback = Callable[[int, int], None]
@@ -31,7 +32,7 @@ def download_update(info: UpdateInfo, *, progress_callback: ProgressCallback | N
 def _download_single_update(info: UpdateInfo, *, progress_callback: ProgressCallback | None = None) -> Path:
     url = (info.download_url or "").strip()
     if not url:
-        raise UpdateDownloadError("更新信息中没有可下载的安装包链接。")
+        raise UpdateDownloadError(tr("更新信息中没有可下载的安装包链接。"))
 
     download_dir = _download_dir()
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -72,23 +73,23 @@ def _download_single_update(info: UpdateInfo, *, progress_callback: ProgressCall
                         progress_callback(downloaded, total)
     except urllib.error.HTTPError as exc:
         _remove_quietly(partial)
-        raise UpdateDownloadError(f"下载安装包失败：服务器返回 HTTP {exc.code}。") from exc
+        raise UpdateDownloadError(tr("下载安装包失败：服务器返回 HTTP {0}。", exc.code)) from exc
     except urllib.error.URLError as exc:
         _remove_quietly(partial)
         reason = getattr(exc, "reason", exc)
-        raise UpdateDownloadError(f"下载安装包失败：无法连接更新源：{reason}") from exc
+        raise UpdateDownloadError(tr("下载安装包失败：无法连接更新源：{0}", reason)) from exc
     except TimeoutError as exc:
         _remove_quietly(partial)
-        raise UpdateDownloadError("下载安装包失败：连接超时。") from exc
+        raise UpdateDownloadError(tr("下载安装包失败：连接超时。")) from exc
     except OSError as exc:
         _remove_quietly(partial)
-        raise UpdateDownloadError(f"下载安装包失败：{exc}") from exc
+        raise UpdateDownloadError(tr("下载安装包失败：{0}", exc)) from exc
 
     actual_sha256 = digest.hexdigest()
     if expected_sha256 and actual_sha256 != expected_sha256:
         _remove_quietly(partial)
         raise UpdateDownloadError(
-            "安装包校验失败：下载文件的 SHA256 与更新清单不一致。"
+            tr("安装包校验失败：下载文件的 SHA256 与更新清单不一致。")
         )
 
     if target.exists():
@@ -228,7 +229,7 @@ def _download_update_part(
 def launch_update_and_exit(downloaded_exe: Path, download_page: str = "") -> None:
     exe_path = Path(downloaded_exe).resolve()
     if not exe_path.exists():
-        raise UpdateDownloadError(f"找不到已下载的安装包：{exe_path}")
+        raise UpdateDownloadError(tr("找不到已下载的安装包：{0}", exe_path))
 
     if getattr(sys, "frozen", False):
         _launch_replacement_script(exe_path, download_page)
@@ -301,7 +302,7 @@ def _launch_replacement_script(downloaded_exe: Path, download_page: str = "") ->
         )
     except OSError as exc:
         _append_update_log(log_path, f"launcher failed to prepare update script: {exc}")
-        raise UpdateDownloadError(f"无法准备更新程序，当前软件将保持打开：{exc}") from exc
+        raise UpdateDownloadError(tr("无法准备更新程序，当前软件将保持打开：{0}", exc)) from exc
     _append_update_log(
         log_path,
         f"launcher prepared update script; old={current_exe} new={downloaded_exe} pid={current_pid}",
@@ -349,7 +350,7 @@ def _launch_replacement_script(downloaded_exe: Path, download_page: str = "") ->
         except (OSError, subprocess.TimeoutExpired) as exc:
             _append_update_log(log_path, f"helper cleanup failed: {exc}")
     _append_update_log(log_path, f"helper startup failed; exit={process.returncode}; log={launcher_log}")
-    raise UpdateDownloadError(f"更新程序未能启动，当前软件将保持打开。错误日志：{launcher_log}")
+    raise UpdateDownloadError(tr("更新程序未能启动，当前软件将保持打开。错误日志：{0}", launcher_log))
 
 
 def _replacement_script_text(
@@ -361,6 +362,14 @@ def _replacement_script_text(
     ready_path: Path | None = None,
     download_page: str = "",
 ) -> str:
+    def shown(text: str) -> str:
+        # Inside a PowerShell double-quoted string: no quote, variable or escape characters.
+        return text.translate({ord(char): None for char in '"$`'})
+
+    failure = shown(tr("自动更新未完成，原软件已保留。请手动下载新版本替换原程序。"))
+    address = shown(tr("下载地址："))
+    opens = shown(tr("点击确定后将打开下载页面。"))
+    title = shown(tr("软件更新失败"))
     return f"""$ErrorActionPreference = 'Stop'
 $OldPath = {_ps_single_quoted(str(current_exe))}
 $NewPath = {_ps_single_quoted(str(downloaded_exe))}
@@ -495,11 +504,11 @@ try {{
     }} catch {{
         Write-UpdateLog "restore old executable failed: $($_.Exception.Message)"
     }}
-    $FailureMessage = "自动更新未完成，原软件已保留。请手动下载新版本替换原程序。"
+    $FailureMessage = "{failure}"
     if ($DownloadPage) {{
-        $FailureMessage += "`n`n下载地址：$DownloadPage`n`n点击确定后将打开下载页面。"
+        $FailureMessage += "`n`n{address}$DownloadPage`n`n{opens}"
     }}
-    Show-UpdateMessage $FailureMessage "软件更新失败" "Warning"
+    Show-UpdateMessage $FailureMessage "{title}" "Warning"
     if ($DownloadPage) {{
         try {{
             Start-Process -FilePath $DownloadPage

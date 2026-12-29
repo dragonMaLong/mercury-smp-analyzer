@@ -9,20 +9,21 @@ from typing import Sequence
 
 from .metrics import summary_metrics
 from .models import MercuryResult
+from mercury_app.i18n import tr
 
 
 def export_results_xlsx(results: Sequence[MercuryResult], output_path: str | Path, *,
                         result_tables=None, samples_as_columns: bool = True, cavity_tables=None) -> Path:
     """将选中的计算结果导出到一个 Excel 工作簿。"""
     if not results:
-        raise ValueError("没有选中的 SMP 结果可导出。")
+        raise ValueError(tr("没有选中的 SMP 结果可导出。"))
 
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
         from openpyxl.utils import get_column_letter
     except ImportError as exc:
-        raise RuntimeError("导出 XLS 需要 openpyxl。请运行：python -m pip install -r requirements.txt") from exc
+        raise RuntimeError(tr("导出 XLS 需要 openpyxl。请运行：python -m pip install -r requirements.txt")) from exc
 
     output = Path(output_path)
     if output.suffix.lower() != ".xlsx":
@@ -30,7 +31,7 @@ def export_results_xlsx(results: Sequence[MercuryResult], output_path: str | Pat
 
     workbook = Workbook()
     summary = workbook.active
-    summary.title = "汇总"
+    summary.title = tr("汇总")
 
     header_fill = PatternFill("solid", fgColor="E0ECFF")
     title_font = Font(bold=True, size=12, color="111827")
@@ -39,12 +40,12 @@ def export_results_xlsx(results: Sequence[MercuryResult], output_path: str | Pat
 
     _write_summary_sheet(summary, results, header_fill, header_font, title_font, center_alignment)
 
-    used_names = {"汇总"}
+    used_names = {tr("汇总")}
     for table in result_tables or ():
         sheet = workbook.create_sheet(_safe_sheet_name(table.title, used_names))
         _write_analysis_sheet(sheet, table, samples_as_columns, header_fill, header_font)
     if cavity_tables:
-        _write_cavity_sheet(workbook.create_sheet(_safe_sheet_name("腔喉比数据", used_names)), cavity_tables,
+        _write_cavity_sheet(workbook.create_sheet(_safe_sheet_name(tr("腔喉比数据"), used_names)), cavity_tables,
                             header_fill, header_font)
     for result in results:
         sheet = workbook.create_sheet(_safe_sheet_name(result.metadata.get("file_name") or result.sample_name, used_names))
@@ -76,12 +77,12 @@ def export_results_xlsx(results: Sequence[MercuryResult], output_path: str | Pat
 
 def _write_analysis_sheet(sheet, table, samples_as_columns, header_fill, header_font):
     if samples_as_columns:
-        sheet.append(["项目", *[label for label, _ in table.columns]])
+        sheet.append([tr("项目"), *[label for label, _ in table.columns]])
         for index, label in enumerate(table.row_labels):
             sheet.append([label, *[_analysis_value(values[index]) if index < len(values) else None
                                    for _, values in table.columns]])
     else:
-        sheet.append(["样品", *table.row_labels])
+        sheet.append([tr("样品"), *table.row_labels])
         for label, values in table.columns:
             sheet.append([label, *[_analysis_value(value) for value in values]])
     for cell in sheet[1]:
@@ -92,7 +93,7 @@ def _write_analysis_sheet(sheet, table, samples_as_columns, header_fill, header_
     sheet.freeze_panes = "B2"
     if table.note:
         sheet.append([])
-        sheet.append(["说明", table.note])
+        sheet.append([tr("说明"), table.note])
 
 
 def _write_cavity_sheet(sheet, tables, header_fill, header_font):
@@ -101,8 +102,8 @@ def _write_cavity_sheet(sheet, tables, header_fill, header_font):
         column = 1 + 4 * block
         sheet.cell(1, column, label).font = header_font
         if table.pressure_range:
-            sheet.cell(1, column + 1, "计算压力范围 {:.6g} - {:.6g} psia".format(*table.pressure_range))
-        for offset, title in enumerate(("孔隙填充百分比 (%)", "腔喉比", "进汞压力 (psia)")):
+            sheet.cell(1, column + 1, tr("计算压力范围 {:.6g} - {:.6g} psia").format(*table.pressure_range))
+        for offset, title in enumerate((tr("孔隙填充百分比 (%)"), tr("腔喉比"), tr("进汞压力 (psia)"))):
             cell = sheet.cell(2, column + offset, title)
             cell.fill, cell.font = header_fill, header_font
         for row, values in enumerate(zip(table.percent_filled, table.ratio, table.pressure), start=3):
@@ -114,7 +115,7 @@ def _write_cavity_sheet(sheet, tables, header_fill, header_font):
 
 
 def _analysis_value(value):
-    if value in (None, "", "—", "未记录"):
+    if value in (None, "", "—", tr("未记录")):
         return None
     try:
         number = float(value)
@@ -124,39 +125,39 @@ def _analysis_value(value):
 
 
 def _write_summary_sheet(sheet, results, header_fill, header_font, title_font, center_alignment) -> None:
-    sheet["A1"] = "压汞数据导出"
+    sheet["A1"] = tr("压汞数据导出")
     sheet["A1"].font = title_font
-    sheet["A3"] = "说明"
-    sheet["B3"] = "仅导出蓝色圆点选中的样品。dV/dlogD 使用平滑后的入汞孔径分布。"
+    sheet["A3"] = tr("说明")
+    sheet["B3"] = tr("仅导出蓝色圆点选中的样品。dV/dlogD 使用平滑后的入汞孔径分布。")
 
     headers = [
-        "文件",
-        "样品名称",
-        "测试人员",
-        "提交者",
-        "创建时间",
-        "修改时间",
-        "测试仪器",
-        "测试软件",
-        "进汞接触角 (deg)",
-        "表面张力 (dynes/cm)",
-        "汞温度 (C)",
-        "汞密度 (g/mL)",
-        "总入汞体积 (mL/g)",
-        "总孔面积 (m2/g)",
-        "中值孔径（体积）(nm)",
-        "中值压力（体积）(psia)",
-        "中值孔径（面积）(nm)",
-        "中值压力（面积）(psia)",
-        "平均孔径 4V/A (nm)",
-        "起始进汞压力体积密度 (g/mL)",
-        "表观骨架密度 (g/mL)",
-        "孔隙率 (%)",
-        "最大压力 (psia)",
-        "数据点数",
-        "样品质量 (g)",
-        "膨胀计常数 (uL/pF)",
-        "体积密度对应压力 (psia)",
+        tr("文件"),
+        tr("样品名称"),
+        tr("测试人员"),
+        tr("提交者"),
+        tr("创建时间"),
+        tr("修改时间"),
+        tr("测试仪器"),
+        tr("测试软件"),
+        tr("进汞接触角 (deg)"),
+        tr("表面张力 (dynes/cm)"),
+        tr("汞温度 (C)"),
+        tr("汞密度 (g/mL)"),
+        tr("总入汞体积 (mL/g)"),
+        tr("总孔面积 (m2/g)"),
+        tr("中值孔径（体积）(nm)"),
+        tr("中值压力（体积）(psia)"),
+        tr("中值孔径（面积）(nm)"),
+        tr("中值压力（面积）(psia)"),
+        tr("平均孔径 4V/A (nm)"),
+        tr("起始进汞压力体积密度 (g/mL)"),
+        tr("表观骨架密度 (g/mL)"),
+        tr("孔隙率 (%)"),
+        tr("最大压力 (psia)"),
+        tr("数据点数"),
+        tr("样品质量 (g)"),
+        tr("膨胀计常数 (uL/pF)"),
+        tr("体积密度对应压力 (psia)"),
     ]
     start_row = 5
     for col, header in enumerate(headers, start=1):
@@ -205,31 +206,31 @@ def _write_result_sheet(sheet, result: MercuryResult, header_fill, header_font, 
     summary_metrics_result = summary_metrics(result)
 
     metadata_rows = [
-        ("样品名称", _text(result.metadata.get("sample_name"))),
-        ("空白校正", result.metadata.get("blank_correction_label") or "无"),
-        ("测试人员", _text(result.metadata.get("operator"))),
-        ("提交者", _text(result.metadata.get("submitter"))),
-        ("创建时间", _text(result.metadata.get("created"))),
-        ("修改时间", _text(result.metadata.get("modified"))),
-        ("测试仪器", _text(result.metadata.get("instrument_name"))),
-        ("测试软件", _software_text(result)),
-        ("样品质量 (g)", _number(result.metadata.get("sample_mass_g"))),
-        ("膨胀计常数 (uL/pF)", _number(result.metadata.get("penetrometer_constant_uL_per_pF"))),
-        ("进汞接触角 (deg)", _number(result.metadata.get("adv_contact_angle_deg"))),
-        ("表面张力 (dynes/cm)", _number(result.metadata.get("surface_tension_dynes_cm"))),
-        ("汞温度 (C)", _number(result.metadata.get("mercury_temperature_C"))),
-        ("汞密度 (g/mL)", _number(result.metadata.get("mercury_density_gmL"))),
-        ("总入汞体积 (mL/g)", summary_metrics_result.total_intrusion_volume),
-        ("总孔面积 (m2/g)", summary_metrics_result.total_pore_area),
-        ("中值孔径（体积）(nm)", summary_metrics_result.median_volume_diameter),
-        ("中值压力（体积）(psia)", summary_metrics_result.median_volume_pressure),
-        ("中值孔径（面积）(nm)", summary_metrics_result.median_area_diameter),
-        ("中值压力（面积）(psia)", summary_metrics_result.median_area_pressure),
-        ("平均孔径 4V/A (nm)", summary_metrics_result.average_pore_diameter),
-        (f"{summary_metrics_result.bulk_density_pressure:.2f} psia 体积密度 (g/mL)", summary_metrics_result.bulk_density),
-        ("表观骨架密度 (g/mL)", summary_metrics_result.apparent_density),
-        ("孔隙率 (%)", summary_metrics_result.porosity),
-        ("最大压力 (psia)", result.max_pressure),
+        (tr("样品名称"), _text(result.metadata.get("sample_name"))),
+        (tr("空白校正"), result.metadata.get("blank_correction_label") or tr("无")),
+        (tr("测试人员"), _text(result.metadata.get("operator"))),
+        (tr("提交者"), _text(result.metadata.get("submitter"))),
+        (tr("创建时间"), _text(result.metadata.get("created"))),
+        (tr("修改时间"), _text(result.metadata.get("modified"))),
+        (tr("测试仪器"), _text(result.metadata.get("instrument_name"))),
+        (tr("测试软件"), _software_text(result)),
+        (tr("样品质量 (g)"), _number(result.metadata.get("sample_mass_g"))),
+        (tr("膨胀计常数 (uL/pF)"), _number(result.metadata.get("penetrometer_constant_uL_per_pF"))),
+        (tr("进汞接触角 (deg)"), _number(result.metadata.get("adv_contact_angle_deg"))),
+        (tr("表面张力 (dynes/cm)"), _number(result.metadata.get("surface_tension_dynes_cm"))),
+        (tr("汞温度 (C)"), _number(result.metadata.get("mercury_temperature_C"))),
+        (tr("汞密度 (g/mL)"), _number(result.metadata.get("mercury_density_gmL"))),
+        (tr("总入汞体积 (mL/g)"), summary_metrics_result.total_intrusion_volume),
+        (tr("总孔面积 (m2/g)"), summary_metrics_result.total_pore_area),
+        (tr("中值孔径（体积）(nm)"), summary_metrics_result.median_volume_diameter),
+        (tr("中值压力（体积）(psia)"), summary_metrics_result.median_volume_pressure),
+        (tr("中值孔径（面积）(nm)"), summary_metrics_result.median_area_diameter),
+        (tr("中值压力（面积）(psia)"), summary_metrics_result.median_area_pressure),
+        (tr("平均孔径 4V/A (nm)"), summary_metrics_result.average_pore_diameter),
+        (tr("{0:.2f} psia 体积密度 (g/mL)", summary_metrics_result.bulk_density_pressure), summary_metrics_result.bulk_density),
+        (tr("表观骨架密度 (g/mL)"), summary_metrics_result.apparent_density),
+        (tr("孔隙率 (%)"), summary_metrics_result.porosity),
+        (tr("最大压力 (psia)"), result.max_pressure),
     ]
     for row, (name, value) in enumerate(metadata_rows, start=3):
         sheet.cell(row, 1, name).font = header_font
@@ -237,15 +238,15 @@ def _write_result_sheet(sheet, result: MercuryResult, header_fill, header_font, 
 
     table_row = len(metadata_rows) + 5
     headers = [
-        "点号",
-        "过程",
-        "压力 (psia)",
-        "孔径 (nm)",
-        "累计孔体积 (mL/g)",
-        "增量孔体积 (mL/g)",
-        "dV/dlogD（平滑，仅入汞）",
-        "总入汞体积占比 (%)",
-        "增量入汞体积占比 (%)",
+        tr("点号"),
+        tr("过程"),
+        tr("压力 (psia)"),
+        tr("孔径 (nm)"),
+        tr("累计孔体积 (mL/g)"),
+        tr("增量孔体积 (mL/g)"),
+        tr("dV/dlogD（平滑，仅入汞）"),
+        tr("总入汞体积占比 (%)"),
+        tr("增量入汞体积占比 (%)"),
     ]
     for col, header in enumerate(headers, start=1):
         cell = sheet.cell(table_row, col, header)
@@ -256,7 +257,7 @@ def _write_result_sheet(sheet, result: MercuryResult, header_fill, header_font, 
     for row_index, row_data in enumerate(result.table, start=table_row + 1):
         is_extrusion = row_data["is_extrusion"] >= 0.5
         sheet.cell(row_index, 1, row_index - table_row)
-        sheet.cell(row_index, 2, "退汞" if is_extrusion else "入汞")
+        sheet.cell(row_index, 2, tr("退汞") if is_extrusion else tr("入汞"))
         sheet.cell(row_index, 3, row_data["pressure"])
         sheet.cell(row_index, 4, row_data["diameter"])
         sheet.cell(row_index, 5, row_data["cum_volume"])
@@ -271,8 +272,8 @@ def _write_result_sheet(sheet, result: MercuryResult, header_fill, header_font, 
 
 
 def _safe_sheet_name(value, used_names: set[str]) -> str:
-    base = _text(value) or "样品"
-    base = re.sub(r"[\[\]:*?/\\]", "_", base).strip("'") or "样品"
+    base = _text(value) or tr("样品")
+    base = re.sub(r"[\[\]:*?/\\]", "_", base).strip("'") or tr("样品")
     base = base[:31]
     name = base
     counter = 2
@@ -296,7 +297,7 @@ def _autofit_columns(sheet, get_column_letter) -> None:
 
 def _text(value) -> str:
     text = str(value or "").strip()
-    return text if text else "未记录"
+    return text if text else tr("未记录")
 
 
 def _software_text(result: MercuryResult) -> str:

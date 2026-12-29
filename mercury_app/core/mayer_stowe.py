@@ -6,6 +6,7 @@ import numpy as np
 
 from .metrics import summary_metrics
 from .models import MercuryResult
+from mercury_app.i18n import tr
 
 
 MAYER_STOWE_THETA_NODES = np.asarray(
@@ -136,7 +137,7 @@ def calculate_mayer_stowe(
     if not np.any(mask):
         return MayerStoweResult(
             lo, hi, 0.0, float("nan"), float("nan"), float("nan"), float("nan"),
-            empty, empty, empty, empty, "没有可用的入汞数据", result.sample_name,
+            empty, empty, empty, empty, tr("没有可用的入汞数据"), result.sample_name,
         )
 
     pressures = np.asarray(result.pressure[mask], dtype=float)
@@ -152,7 +153,7 @@ def calculate_mayer_stowe(
     if not (np.isfinite(lo) and np.isfinite(hi) and lo < hi):
         return MayerStoweResult(
             lo, hi, 0.0, float("nan"), float("nan"), float("nan"), float("nan"),
-            empty, empty, empty, empty, "压力选区无效", result.sample_name,
+            empty, empty, empty, empty, tr("压力选区无效"), result.sample_name,
         )
 
     inner = pressures[(pressures > lo) & (pressures < hi)]
@@ -181,13 +182,13 @@ def calculate_mayer_stowe(
     ratio = lookup_mayer_stowe_k(theta, epsilon)
 
     if not np.isfinite(bulk_density) or bulk_density <= 0:
-        status = "缺少有效体积密度"
+        status = tr("缺少有效体积密度")
     elif selected_volume <= 0:
-        status = "选区孔容必须大于 0"
+        status = tr("选区孔容必须大于 0")
     elif not np.isfinite(ratio):
-        status = "接触角须在 100°–180°"
+        status = tr("接触角须在 100°–180°")
     elif not np.isfinite(gamma) or gamma <= 0:
-        status = "缺少有效汞表面张力"
+        status = tr("缺少有效汞表面张力")
     else:
         status = ""
 

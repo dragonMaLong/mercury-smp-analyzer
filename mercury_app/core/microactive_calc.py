@@ -12,6 +12,7 @@ from scipy.signal import savgol_filter
 
 from .models import MercuryResult
 from .smp_parser import BlankCurve, SMPFile, blank_curve_value, parse_smp, _washburn
+from mercury_app.i18n import tr
 
 
 SMOOTH_LOG_GRID_INTERVALS = 249
@@ -40,26 +41,35 @@ def calculate_microactive(
     gamma = smp.surface_tension_dynes_cm if surface_tension_dynes_cm is None else float(surface_tension_dynes_cm)
     blank = _selected_blank(smp)
     rows = _build_rows(smp, theta, gamma, blank)
+    porowin = getattr(smp, "derivative_smoothing", "microactive") == "porowin"
+    if porowin:
+        _apply_porowin_reduction(rows, smp, theta, gamma)
     _add_percentages(rows)
-    _add_differentials(rows)
+    if not porowin:
+        _add_differentials(rows)
     metadata = _metadata_from_smp(
         smp,
         adv_contact_angle_deg=theta,
         surface_tension_dynes_cm=gamma,
     )
+    metadata["derivative_smoothing"] = "porowin" if porowin else "microactive"
+    if porowin:
+        metadata["warnings"].append(
+            tr("压力、累计体积和孔径分布按 PoroWin 的 11 点滑动平均计算")
+            + (tr("（步进模式文件不平滑）。") if _prm_stepwise(smp) else tr("。")))
     embedded = smp.blank_curve
     metadata["blank_embedded_label"] = embedded.label if embedded is not None else ""
     metadata["blank_correction_label"] = blank.label if blank is not None else ""
     metadata["blank_correction_source"] = (
         "none" if blank is None else "file" if blank is embedded else "external")
     if blank is not None:
-        origin = "文件内嵌空白曲线" if blank is embedded else "所选空白文件"
+        origin = tr("文件内嵌空白曲线") if blank is embedded else tr("所选空白文件")
         metadata["warnings"].append(
-            f"已按{origin}（{blank.label}）扣除空白体积，进/退汞分支分别插值。")
+            tr("已按{0}（{1}）扣除空白体积，进/退汞分支分别插值。", origin, blank.label))
         if smp.measurement_basis == "capacitance_pF":
             metadata["warnings"].append(
-                "9600 系列文件的进汞段空白扣除已与 MicroActive 7.00 逐点核对；"
-                "退汞段按对应压力只扣一次空白；原厂软件（9600 2.03、MicroActive 7.00）在该段逐点累加空白，两者不同。")
+                tr("9600 系列文件的进汞段空白扣除已与 MicroActive 7.00 逐点核对；"
+                "退汞段按对应压力只扣一次空白；原厂软件（9600 2.03、MicroActive 7.00）在该段逐点累加空白，两者不同。"))
         else:
             zero_lp = sum(
                 1 for p in smp.raw_points[: smp.intrusion_point_count]
@@ -67,11 +77,11 @@ def calculate_microactive(
             )
             if zero_lp >= 5:
                 metadata["warnings"].append(
-                    f"进汞段有 {zero_lp} 个点原始体积恰为 0，这些点的累计体积完全来自空白扣除，解释低压孔隙时需谨慎。")
+                    tr("进汞段有 {0} 个点原始体积恰为 0，这些点的累计体积完全来自空白扣除，解释低压孔隙时需谨慎。", zero_lp))
     elif embedded is not None:
-        metadata["warnings"].append(f"文件设置了空白校正（{embedded.label}），当前选择为不校正。")
+        metadata["warnings"].append(tr("文件设置了空白校正（{0}），当前选择为不校正。", embedded.label))
     if max(rows, key=lambda row: row["pressure"])["cum_vol"] <= 0:
-        metadata["warnings"].append("总进汞量≤0，孔隙率、骨架密度及相关孔结构指标不可计算。")
+        metadata["warnings"].append(tr("总进汞量≤0，孔隙率、骨架密度及相关孔结构指标不可计算。"))
         if smp.measurement_basis == "intrusion_volume_mL":
             for row in rows:
                 row["pct_total"] = row["pct_incr"] = float("nan")
@@ -82,6 +92,34 @@ def calculate_microactive(
     )
 
 
+def _prm_stepwise(smp: SMPFile) -> bool:
+    return getattr(smp, "run_mode", "") not in ("", "FIXED", "AUTO")
+
+
+def _apply_porowin_reduction(rows: list[dict[str, float]], smp: SMPFile, theta: float, gamma: float) -> None:
+    """Replace pressure, volume and the derivatives by PoroWin's moving-average reduction.
+
+    PoroWin reports every derivative as a magnitude; the extrusion branch is stored negative
+    here, like the MicroActive-style columns, so both smoothing choices share one convention.
+    """
+    from .prm_parser import porowin_reduction
+
+    intrusion_count = sum(1 for row in rows if not row["is_extrusion"])
+    reduced = porowin_reduction(
+        [row["pressure"] for row in rows], [row["cum_vol"] for row in rows],
+        intrusion_count, theta, gamma, stepwise=_prm_stepwise(smp))
+    for index, row in enumerate(rows):
+        sign = -1.0 if row["is_extrusion"] else 1.0
+        row["pressure"] = float(reduced["pressure"][index])
+        row["diameter"] = _washburn(row["pressure"], theta, gamma)
+        row["cum_vol"] = float(reduced["volume"][index])
+        row["incr_vol"] = row["cum_vol"] - rows[index - 1]["cum_vol"] if index else 0.0
+        row["diff_intrusion_raw"] = sign * float(reduced["diff_raw"][index])
+        row["diff_intrusion_smooth"] = sign * float(reduced["diff_smooth"][index])
+        row["log_diff_intrusion_raw"] = sign * float(reduced["log_raw"][index])
+        row["log_diff_intrusion_smooth"] = sign * float(reduced["log_smooth"][index])
+
+
 def _selected_blank(smp: SMPFile) -> BlankCurve | None:
     selection = getattr(smp, "blank_selection", "file")
     if selection is None:
@@ -90,7 +128,7 @@ def _selected_blank(smp: SMPFile) -> BlankCurve | None:
         return selection
     if selection == "file":
         return smp.blank_curve
-    raise ValueError(f"无效的空白校正选择: {selection!r}")
+    raise ValueError(tr("无效的空白校正选择: {0!r}", selection))
 
 
 def blank_curve_from_smp(filepath: str | Path) -> BlankCurve:
@@ -102,7 +140,7 @@ def blank_curve_from_smp(filepath: str | Path) -> BlankCurve:
     rows = _build_rows(smp, smp.adv_contact_angle_deg, smp.surface_tension_dynes_cm, None)
     intrusion_count = sum(1 for row in rows if not row["is_extrusion"])
     if intrusion_count < 2:
-        raise ValueError("空白文件的进汞点不足，无法用于校正。")
+        raise ValueError(tr("空白文件的进汞点不足，无法用于校正。"))
     return BlankCurve(
         reference_path=str(filepath),
         points=[(row["pressure"], row["cum_vol"]) for row in rows],
@@ -129,16 +167,16 @@ def export_microactive_csv(result: MercuryResult, output_csv: str | Path) -> Non
         writer = csv.writer(handle)
         writer.writerow(
             [
-                "压力 (psia)",
-                "孔径 (nm)",
-                "累计孔体积 (mL/g)",
-                "增量孔体积 (mL/g)",
-                "原始微分入汞 (/nm*mL/g)",
-                "平滑微分入汞 (/nm*mL/g)",
-                "原始对数微分入汞 (mL/g)",
-                "平滑对数微分入汞 (mL/g)",
-                "总入汞体积占比 (%)",
-                "增量入汞体积占比 (%)",
+                tr("压力 (psia)"),
+                tr("孔径 (nm)"),
+                tr("累计孔体积 (mL/g)"),
+                tr("增量孔体积 (mL/g)"),
+                tr("原始微分入汞 (/nm*mL/g)"),
+                tr("平滑微分入汞 (/nm*mL/g)"),
+                tr("原始对数微分入汞 (mL/g)"),
+                tr("平滑对数微分入汞 (mL/g)"),
+                tr("总入汞体积占比 (%)"),
+                tr("增量入汞体积占比 (%)"),
             ]
         )
         for row in result.table:
@@ -179,7 +217,7 @@ def _metadata_from_smp(
         "version": smp.version,
         "instrument_model": smp.instrument_model,
         "instrument_name": _instrument_name(smp.instrument_name, smp.instrument_model)
-        + (f"（序列号 {smp.instrument_serial}）"
+        + (tr("（序列号 {0}）", smp.instrument_serial)
            if smp.measurement_basis == "intrusion_volume_mL" and smp.instrument_serial else ""),
         "instrument_serial": smp.instrument_serial,
         "instrument_ports": smp.instrument_ports,
@@ -212,6 +250,8 @@ def _metadata_from_smp(
         "lp_buffer_point_count": len(smp.lp_buffer_points),
         "pressure_program_count": len(smp.pressure_program),
         "measurement_basis": smp.measurement_basis,
+        "source_format": getattr(smp, "source_format", "smp"),
+        "sample_bulk_volume_mL": getattr(smp, "sample_volume_mL", float("nan")),
         "warnings": list(smp.warnings),
     }
 
@@ -264,7 +304,7 @@ def _max_pressure_raw_index(points, hp_start, lp_max_pressure, k_uL_per_pF, stem
         valid.append((i, pressure))
 
     if not valid:
-        raise ValueError("没有找到有效压力点。")
+        raise ValueError(tr("没有找到有效压力点。"))
 
     return max(valid, key=lambda item: item[1])[0]
 
@@ -277,7 +317,7 @@ def _build_rows(
         _subtract_blank(rows, blank, smp.sample_mass_g)
         return rows
     if smp.measurement_basis != "capacitance_pF":
-        raise ValueError(f"不支持的测量单位: {smp.measurement_basis}")
+        raise ValueError(tr("不支持的测量单位: {0}", smp.measurement_basis))
 
     k = smp.penetrometer.constant_uL_per_pF
     mass = smp.sample_mass_g
@@ -286,9 +326,9 @@ def _build_rows(
     points = smp.raw_points
 
     if k == 0:
-        raise ValueError("膨胀计常数为 0。")
+        raise ValueError(tr("膨胀计常数为 0。"))
     if mass == 0:
-        raise ValueError("样品质量为 0。")
+        raise ValueError(tr("样品质量为 0。"))
 
     hp_start = _find_hp_start(points)
     lp_max_pressure = points[hp_start - 1].pressure_psia if hp_start else 0.0
@@ -331,7 +371,7 @@ def _build_rows(
         previous_capacitance = point.capacitance_pF
 
     if not rows:
-        raise ValueError("未能从 SMP 数据生成计算表。")
+        raise ValueError(tr("未能从 SMP 数据生成计算表。"))
 
     _subtract_blank(rows, blank, mass)
     return rows
@@ -346,17 +386,17 @@ def _build_volume_rows(smp: SMPFile, theta: float, gamma: float) -> list[dict[st
     """
     mass = smp.sample_mass_g
     if not math.isfinite(mass) or mass <= 0:
-        raise ValueError("旧版 SMP 样品质量必须为有限正数。")
+        raise ValueError(tr("旧版 SMP 样品质量必须为有限正数。"))
     boundary = smp.intrusion_point_count
     if boundary is None or not 0 < boundary <= len(smp.raw_points):
-        raise ValueError("旧版 SMP 的进退汞分界无效。")
+        raise ValueError(tr("旧版 SMP 的进退汞分界无效。"))
 
     rows = []
     for index, point in enumerate(smp.raw_points):
         pressure = point.pressure_psia
         volume = point.intrusion_volume_mL
         if not math.isfinite(pressure) or volume is None or not math.isfinite(volume):
-            raise ValueError("旧版 SMP 包含无效压力或体积记录。")
+            raise ValueError(tr("旧版 SMP 包含无效压力或体积记录。"))
         if pressure <= 0:
             continue
         cumulative = volume / mass
@@ -368,7 +408,7 @@ def _build_volume_rows(smp: SMPFile, theta: float, gamma: float) -> list[dict[st
             "is_extrusion": float(index >= boundary),
         })
     if not rows:
-        raise ValueError("旧版 SMP 没有可计算的正压力点。")
+        raise ValueError(tr("旧版 SMP 没有可计算的正压力点。"))
     return rows
 
 

@@ -9,14 +9,21 @@ from pyqtgraph.Qt import QtCore, QtWidgets
 
 from mercury_app.core.rock_core import (
     ENVELOPE_HEADER, PD_HEADER, POROSITY_HEADER, PSI_TO_MPA, PRESSURE_LABEL, RELATIVE_LABEL, SATURATION_LABEL,
-    analyze_core, core_headers,
+    analyze_core, CORE_HEADERS, SUGGESTED_PD_HEADER,
 )
-from mercury_app.core.rock_statistics import METHODS, analyze_statistics, intrusion_statistics_slice, statistic_headers
+from mercury_app.core.rock_statistics import METHODS, analyze_statistics, intrusion_statistics_slice, statistic_keys
 from .plots import (
     make_plot, plot_core_curves, plot_pressure_volume_multi, plot_rock_statistics,
     set_sample_curve_selected_plots,
 )
 from .pore_table import PoreTableController
+from mercury_app.i18n import tr
+
+# Source-language keys, translated where they are shown.
+SAMPLE_HEADER = "样品"
+CORE_CHART_TITLE = "毛细压力曲线"
+STATISTIC_GROUPS = (("radius", "半径矩法"), ("phi", "Φ 矩法"), ("permeability", "渗透率贡献"),
+                    ("probability", "正态概率法"))
 
 
 class RockValueDelegate(QtWidgets.QStyledItemDelegate):
@@ -54,8 +61,8 @@ class RockCorePage(QtWidgets.QWidget):
         self.chart_group = QtWidgets.QButtonGroup(self)
         chart_choices = QtWidgets.QHBoxLayout()
         chart_choices.setContentsMargins(8, 0, 4, 0)
-        for method, title in (("core", "毛细压力曲线"), *METHODS.items()):
-            button = QtWidgets.QRadioButton(title)
+        for method, title in (("core", CORE_CHART_TITLE), *METHODS.items()):
+            button = QtWidgets.QRadioButton(tr(title))
             self.chart_group.addButton(button)
             self.chart_buttons[method] = button
             chart_choices.addWidget(button)
@@ -65,12 +72,12 @@ class RockCorePage(QtWidgets.QWidget):
         self.stat_issue = QtWidgets.QLabel()
         self.stat_issue.setTextFormat(QtCore.Qt.PlainText)
         self.stat_issue.setWordWrap(True)
-        self.plot = make_plot("", PRESSURE_LABEL, RELATIVE_LABEL, plain_left_axis=True, legend_position="right")
+        self.plot = make_plot("", tr(PRESSURE_LABEL), tr(RELATIVE_LABEL), plain_left_axis=True, legend_position="right")
         self.stat_plot = make_plot("", "", "", legend_position="right")
-        self.pressure_plot = make_plot("压力 - 累计孔体积", "累计孔体积 (mL/g)", "压力 (psia)")
+        self.pressure_plot = make_plot(tr("压力 - 累计孔体积"), tr("累计孔体积 (mL/g)"), tr("压力 (psia)"))
         self.endpoints = endpoint_controls(window, self.pressure_plot)
         for plot, title in ((self.plot, None),
-                            (self.pressure_plot, "压力 - 累计孔体积"), (self.stat_plot, None)):
+                            (self.pressure_plot, tr("压力 - 累计孔体积")), (self.stat_plot, None)):
             plot.setTitle(title, color="#26364a")
             for side in ("left", "bottom"):
                 plot.getAxis(side).setTextPen("#334155")
@@ -91,17 +98,17 @@ class RockCorePage(QtWidgets.QWidget):
         self.chart_splitter.setSizes([435, 250])
         layout.addWidget(self.chart_splitter, 1)
 
-        headers = ["样品", PD_HEADER, POROSITY_HEADER, ENVELOPE_HEADER,
-                   *(h for h in core_headers() if h != PD_HEADER)]
+        # Source-language keys; the table controller translates them when shown.
+        headers = [SAMPLE_HEADER, PD_HEADER, POROSITY_HEADER, ENVELOPE_HEADER,
+                   *(h for h in CORE_HEADERS if h != PD_HEADER)]
         self.section_starts = {"core": 0}
         parameter_groups = {}
-        for method, title in (("radius", "半径矩法"), ("phi", "Φ 矩法"), ("permeability", "渗透率贡献"),
-                              ("probability", "正态概率法")):
+        for method, title in STATISTIC_GROUPS:
             metric = len(headers) - 1
             self.section_starts[method] = metric
             parameter_groups[metric] = title
-            headers.extend(statistic_headers(method))
-        self.table = window._make_sample_result_table(headers, self._sort_table, "岩心结果")
+            headers.extend(statistic_keys(method))
+        self.table = window._make_sample_result_table(headers, self._sort_table, tr("岩心结果"))
         self.table.setItemDelegate(RockValueDelegate(self.table))
         self.table_controller = PoreTableController(
             window, self.table, numeric_item_class, headers=headers, sample_values=self._table_values,
@@ -120,9 +127,9 @@ class RockCorePage(QtWidgets.QWidget):
         if core is None:
             return [(np.nan, "—")] * (len(self.table_controller.headers) - 1)
         inputs = result.core_inputs
-        pd = core.values[core_headers().index(PD_HEADER)]  # the value in use, entered or suggested
-        raw = [pd, inputs.porosity_percent, "启用" if inputs.monotone_volume else "关闭",
-               *(value for label, value in zip(core_headers(), core.values) if label != PD_HEADER)]
+        pd = core.values[CORE_HEADERS.index(PD_HEADER)]  # the value in use, entered or suggested
+        raw = [pd, inputs.porosity_percent, tr("启用") if inputs.monotone_volume else tr("关闭"),
+               *(value for label, value in zip(CORE_HEADERS, core.values) if label != PD_HEADER)]
         for method in METHODS:
             raw.extend(self.stats[id(result)][method].rows())
         values = []
@@ -187,45 +194,45 @@ class RockCorePage(QtWidgets.QWidget):
             edit = QtWidgets.QLineEdit()
             edit.setFrame(False)
             edit.setMinimumWidth(24)
-            edit.setPlaceholderText("输入孔隙度")
-            edit.setAccessibleName(f"{result.sample_name} 孔隙度 %")
+            edit.setPlaceholderText(tr("输入孔隙度"))
+            edit.setAccessibleName(tr("{0} 孔隙度 %", result.sample_name))
             edit.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            edit.setToolTip("输入岩样孔隙度（%）后，按孔隙体积换算汞饱和度；留空则使用相对进汞量。")
+            edit.setToolTip(tr("输入岩样孔隙度（%）后，按孔隙体积换算汞饱和度；留空则使用相对进汞量。"))
             edit.setText("" if inputs.porosity_percent is None else str(inputs.porosity_percent))
             layout.addWidget(edit)
             edit.editingFinished.connect(lambda: self._commit_porosity(result, edit))
             self.table.setCellWidget(row, column, cell)
             return
         check = QtWidgets.QCheckBox()
-        check.setAccessibleName(f"{result.sample_name} {label}")
+        check.setAccessibleName(f"{result.sample_name} {tr(label)}")
         layout.addWidget(check)
         if label == PD_HEADER:
             edit = QtWidgets.QLineEdit()
             edit.setFrame(False)
             edit.setMinimumWidth(24)
-            edit.setPlaceholderText("输入 Pd")
-            edit.setAccessibleName(f"{result.sample_name} 排驱压力 MPa")
+            edit.setPlaceholderText(tr("输入 Pd"))
+            edit.setAccessibleName(tr("{0} 排驱压力 MPa", result.sample_name))
             edit.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
-            edit.setToolTip("排驱压力（MPa），用于计算对应喉道半径和均质系数。\n"
-                            "留空时采用按 1% 增量判据得到的建议值，并在说明中标注；输入数值后以输入值为准。")
+            edit.setToolTip(tr("排驱压力（MPa），用于计算对应喉道半径和均质系数。\n"
+                            "留空时采用按 1% 增量判据得到的建议值，并在说明中标注；输入数值后以输入值为准。"))
             edit.setText(self._pd_text(inputs.displacement_mpa))
             layout.addWidget(edit)
             self._pd_edits[id(result)] = edit
             self._show_pd_suggestion(result)
-            check.setToolTip("启用该样品的 Pd；取消勾选则不计算对应喉道半径和均质系数。")
+            check.setToolTip(tr("启用该样品的 Pd；取消勾选则不计算对应喉道半径和均质系数。"))
             check.setChecked(inputs.use_displacement)
             check.toggled.connect(lambda on: self._set_parameters(result, displacement_enabled=on))
             edit.editingFinished.connect(lambda: self._commit_pd(result, edit))
         else:
             check.setChecked(inputs.monotone_volume)
-            check.setToolTip("统计时，累计进汞量回落的测点沿用此前最高值。")
+            check.setToolTip(tr("统计时，累计进汞量回落的测点沿用此前最高值。"))
             check.toggled.connect(lambda on: self._set_parameters(result, monotone_volume=on))
             layout.addStretch()
         self.table.setCellWidget(row, column, cell)
 
     def _suggested_pd(self, result):
         core = self.cores.get(id(result))
-        value = core.values[core_headers().index("排驱压力建议值 (MPa，增量≥1%)")] if core is not None else np.nan
+        value = core.values[CORE_HEADERS.index(SUGGESTED_PD_HEADER)] if core is not None else np.nan
         return float(value) if np.isfinite(value) else None
 
     @staticmethod
@@ -239,7 +246,7 @@ class RockCorePage(QtWidgets.QWidget):
             return
         value = self._suggested_pd(result)
         try:
-            edit.setPlaceholderText("输入 Pd" if value is None else f"建议 {self._pd_text(value)}")
+            edit.setPlaceholderText(tr("输入 Pd") if value is None else tr("建议 {0}", self._pd_text(value)))
         except RuntimeError:  # the table dropped this editor
             self._pd_edits.pop(id(result), None)
 
@@ -250,7 +257,7 @@ class RockCorePage(QtWidgets.QWidget):
                 raise ValueError
         except ValueError:
             value = result.core_inputs.porosity_percent
-            self.window.statusBar().showMessage("孔隙度须为 0 到 100 之间的百分数。", 4000)
+            self.window.statusBar().showMessage(tr("孔隙度须为 0 到 100 之间的百分数。"), 4000)
         edit.setText("" if value is None else str(value))
         self._set_parameters(result, porosity_percent=value)
 
@@ -264,7 +271,7 @@ class RockCorePage(QtWidgets.QWidget):
                 value = current  # the rounded display was left untouched
         except ValueError:
             value = current
-            self.window.statusBar().showMessage("Pd 须为大于零的有效数值。", 4000)
+            self.window.statusBar().showMessage(tr("Pd 须为大于零的有效数值。"), 4000)
         edit.setText(self._pd_text(value))
         self._set_parameters(result, displacement_mpa=value, displacement_enabled=result.core_inputs.use_displacement)
 
@@ -421,7 +428,7 @@ class RockCorePage(QtWidgets.QWidget):
             x = np.log10(mean) if self.method == "radius" else mean
             self.mean_line = pg.InfiniteLine(x, angle=90, movable=False,
                                              pen=pg.mkPen("#616f83", style=QtCore.Qt.DashLine),
-                                             label=f"均值 {mean:.4g}",
+                                             label=tr("均值 {0:.4g}", mean),
                                              labelOpts={"position": .78, "color": "#475569"})
             self.stat_plot.addItem(self.mean_line, ignoreBounds=True)
 
@@ -438,7 +445,7 @@ class RockCorePage(QtWidgets.QWidget):
         # One axis for all curves: saturation only when every plotted sample has a porosity.
         drawn = [core for *_, core in samples if core.intrusion_x.size]
         saturation = bool(drawn) and all(core.has_saturation for core in drawn)
-        plot_core_curves(self.plot, samples, SATURATION_LABEL if saturation else RELATIVE_LABEL, saturation)
+        plot_core_curves(self.plot, samples, tr(SATURATION_LABEL if saturation else RELATIVE_LABEL), saturation)
         set_sample_curve_selected_plots(w.active_index, self.plot)
 
     def refresh(self):

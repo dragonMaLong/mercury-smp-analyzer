@@ -8,6 +8,7 @@ from statistics import NormalDist
 import numpy as np
 
 from .rock_core import PSI_TO_MPA, saturation_per_volume
+from mercury_app.i18n import tr
 
 METHODS = {"radius": "矩法 · 半径 r", "phi": "矩法 · Φ", "permeability": "渗透率贡献",
            "probability": "正态概率法"}
@@ -38,18 +39,27 @@ class RockStatistics:
         return [*self.values, self.domain, self.note]
 
 
+STATISTIC_TAIL = ("统计压力区间 (MPa)", "统计说明")
+
+
+def statistic_keys(method):
+    """Source-language headers (table keys); shown through tr()."""
+    return [*METRICS[method], *STATISTIC_TAIL]
+
+
 def statistic_headers(method):
-    return [*METRICS[method], "统计压力区间 (MPa)", "统计说明"]
+    """The headers in the interface language (for exports)."""
+    return [tr(header) for header in statistic_keys(method)]
 
 
 def probability_axis(statistics):
     """Axis label for a probability plot, and a legend suffix per sample when the bases differ."""
     drawn = [s.saturation for s in statistics if s.x.size]
     if drawn and all(drawn):
-        return "累计汞饱和度 (%)", {}
+        return tr("累计汞饱和度 (%)"), {}
     if not any(drawn):
-        return "累计进汞份额 (%)", {}
-    return "累计百分比 (%，依据见图例)", {True: "（汞饱和度）", False: "（进汞份额）"}
+        return tr("累计进汞份额 (%)"), {}
+    return tr("累计百分比 (%，依据见图例)"), {True: tr("（汞饱和度）"), False: tr("（进汞份额）")}
 
 
 def probability_ticks(curves):
@@ -82,9 +92,9 @@ def _bounded_branch(p, v, phi, limits):
         return p, v, phi
     lo, hi = limits
     if lo == hi:
-        raise ValueError("统计选区的两个压力端点重合")
+        raise ValueError(tr("统计选区的两个压力端点重合"))
     if not p[0] <= lo < hi <= p[-1]:
-        raise ValueError("统计区间超出首轮进汞实测范围")
+        raise ValueError(tr("统计区间超出首轮进汞实测范围"))
     keep = (p >= lo) & (p <= hi)
     xp, xv, xf = p[keep], v[keep], phi[keep]
     for edge, start in ((lo, True), (hi, False)):
@@ -134,32 +144,32 @@ def _probability_curve(phi, percent):
 def analyze_statistics(result, method):
     inputs = result.core_inputs
     limits = inputs.stat_ranges.get(method)
-    domain = "完整进汞段" if limits is None else f"{limits[0]:.8g} – {limits[1]:.8g}"
+    domain = tr("完整进汞段") if limits is None else f"{limits[0]:.8g} – {limits[1]:.8g}"
 
     notes = []
 
     def unavailable(reason):
         return RockStatistics([np.nan] * len(METRICS[method]), np.empty(0), np.empty(0),
-                              domain, "；".join([*notes, reason]))
+                              domain, tr("；").join([*notes, reason]))
 
     branch = intrusion_statistics_slice(result)
     p = result.pressure[branch] * PSI_TO_MPA
     d = result.diameter[branch]
     v = result.cum_volume[branch]
     if branch.start:
-        notes.append(f"已从起始降压后的最低压力点开始统计，略过前 {branch.start} 个点")
+        notes.append(tr("已从起始降压后的最低压力点开始统计，略过前 {0} 个点", branch.start))
     if len(p) < 2:
-        return unavailable("首轮进汞段不足两个测量点")
+        return unavailable(tr("首轮进汞段不足两个测量点"))
     if not np.all(np.isfinite(p) & (p > 0) & np.isfinite(d) & (d > 0) & np.isfinite(v)):
-        return unavailable("进汞段含无效压力、孔径或孔容")
+        return unavailable(tr("进汞段含无效压力、孔径或孔容"))
     if np.any(np.diff(p) < 0) or np.any(np.diff(d) > 0):
-        return unavailable("进汞段压力或孔径次序异常")
+        return unavailable(tr("进汞段压力或孔径次序异常"))
     if limits is None:
-        domain = f"{p[0]:.8g} – {p[-1]:.8g}（完整）"
+        domain = tr("{0:.8g} – {1:.8g}（完整）", p[0], p[-1])
     if inputs.monotone_volume and np.any(np.diff(v) < 0):
         envelope = np.maximum.accumulate(v)
         drops = np.count_nonzero(np.diff(v) < 0)
-        notes.append(f"首轮进汞有 {drops} 处孔容回落，已取单调包络（最大修正 {(envelope-v).max():.6g} mL/g）")
+        notes.append(tr("首轮进汞有 {0} 处孔容回落，已取单调包络（最大修正 {1:.6g} mL/g）", drops, (envelope - v).max()))
         v = envelope
     phi = -np.log2(d / 1e6)  # Φ uses diameter in mm, SMP stores diameter in nm.
     try:
@@ -168,20 +178,20 @@ def analyze_statistics(result, method):
         return unavailable(str(exc))
     dv = np.diff(v)
     if np.any(dv < 0):
-        return unavailable("选区累计孔容回落，可在预处理中启用单调包络")
+        return unavailable(tr("选区累计孔容回落，可在预处理中启用单调包络"))
     total = v[-1] - v[0]
     if total <= 0:
-        return unavailable("选区无进汞增量")
+        return unavailable(tr("选区无进汞增量"))
 
     if method == "probability":
         per_volume = saturation_per_volume(result)
         if np.isfinite(per_volume):
             # A selection limits which points take part. Their saturations stay as measured.
             percent = per_volume * v
-            notes.append(f"按汞饱和度计（孔隙度 {inputs.porosity_percent:g}%）")
+            notes.append(tr("按汞饱和度计（孔隙度 {0:g}%）", inputs.porosity_percent))
         else:
             percent = 100 * ((v - v[0]) / total)
-            notes.append("按选区进汞增量归一")
+            notes.append(tr("按选区进汞增量归一"))
         quantiles = [_percentile(phi, percent, q) for q in QUANTILES]
         q05, q16, q25, q50, q75, q84, q95 = quantiles
         inner_span = q84 - q16
@@ -194,12 +204,12 @@ def analyze_statistics(result, method):
         values = [graphic_mean, sorting, skewness, kurtosis, *quantiles]
         missing = [f"Φ{q}" for q, value in zip(QUANTILES, quantiles) if not np.isfinite(value)]
         if missing:
-            notes.append(f"选区覆盖 {percent[0]:.4g}%–{percent[-1]:.4g}%，未覆盖" + "、".join(missing))
+            notes.append(tr("选区覆盖 {0:.4g}%–{1:.4g}%，未覆盖", percent[0], percent[-1]) + tr("、").join(missing))
         if any(not np.isfinite(value) for value in values[:4]) and np.all(np.isfinite(quantiles)):
-            notes.append("分位间距为零，相关参数无定义")
+            notes.append(tr("分位间距为零，相关参数无定义"))
         x, y = _probability_curve(phi, percent)
         if not x.size:
-            notes.append("选区内没有介于 0% 和 100% 的可绘累计百分比")
+            notes.append(tr("选区内没有介于 0% 和 100% 的可绘累计百分比"))
     elif method == "permeability":
         radius = 500 * np.exp2(-phi)
         positive = dv > 0
@@ -209,8 +219,8 @@ def analyze_statistics(result, method):
         y = x**2 * share
         y = y / y.sum() * 100
         values = [x[np.argmax(y)], y.max(), x[np.argmax(share)], share.max()]
-        notes.append("区间按实测压力点划分，峰值随测点间距变化")
-        return RockStatistics(values, x, y, domain, "；".join(notes), share)
+        notes.append(tr("区间按实测压力点划分，峰值随测点间距变化"))
+        return RockStatistics(values, x, y, domain, tr("；").join(notes), share)
     else:
         series = 500 * np.exp2(-phi) if method == "radius" else phi
         positive = dv > 0
@@ -225,7 +235,7 @@ def analyze_statistics(result, method):
         if method == "radius":
             values.append(sd / mean)
         if sd == 0:
-            notes.append("标准差为零，偏度和峰度无定义")
+            notes.append(tr("标准差为零，偏度和峰度无定义"))
         y = weight * 100
-    return RockStatistics(values, x, y, domain, "；".join(notes),
-                          saturation=method == "probability" and any(note.startswith("按汞饱和度计") for note in notes))
+    return RockStatistics(values, x, y, domain, tr("；").join(notes),
+                          saturation=method == "probability" and any(note.startswith(tr("按汞饱和度计")) for note in notes))

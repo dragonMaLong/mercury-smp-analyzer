@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 
 from mercury_app.core import summary_metrics
+from mercury_app.core.metrics import compressibility
 
 
 ANALYSIS_HEADERS = (
@@ -21,6 +22,7 @@ ANALYSIS_HEADERS = (
     "压力范围 (psia)", "孔径范围 (nm)",
     "孔容 (mL/g)", "孔容占比 (%)",
     "峰值孔径 (nm)", "峰值 dV/dlogD (mL/g)",
+    "体积弹性模量 (N/m²)", "固体压缩率 (m²/N)",
 )
 # The rows from this header on follow the pressure range selected on the plot.
 SELECTION_START = ANALYSIS_HEADERS.index("压力范围 (psia)")
@@ -41,11 +43,13 @@ def _span(low, high) -> tuple[float, str]:
     return low, f"{low_text} – {high_text}"
 
 
-def analysis_values(result, segment=None) -> list[tuple[float, str]]:
+def analysis_values(result, segment=None, skeletal_density=None) -> list[tuple[float, str]]:
     """(sortable number, display text) for every header after "样品".
 
     ``segment`` is the ``SegmentMetrics`` of the selected pressure range; its
-    rows show a dash until a range has been evaluated.
+    rows show a dash until a range has been evaluated.  The compressibility rows
+    fit the intrusion points of that range and use ``skeletal_density`` (g/mL),
+    by default the apparent skeletal density of the sample.
     """
     summary = summary_metrics(result)
     values = [_number(value) for value in (
@@ -68,4 +72,7 @@ def analysis_values(result, segment=None) -> list[tuple[float, str]]:
         _span(segment.diameter_min, segment.diameter_max),
         _number(segment.pore_volume), _number(segment.pore_volume_percent),
         _number(segment.peak_diameter), _number(segment.peak_value),
+        *(_number(value) for value in compressibility(
+            result, segment.pressure_min, segment.pressure_max,
+            summary.apparent_density if skeletal_density is None else skeletal_density)),
     ]

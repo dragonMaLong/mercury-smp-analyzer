@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.interpolate import Akima1DInterpolator
+from mercury_app.i18n import tr
 
 PERCENT_LABEL = "孔隙填充百分比 (%)"
 RATIO_LABEL = "腔喉比"
@@ -40,18 +41,18 @@ def calculate_cavity_throat(result, pressure_range=None) -> CavityThroatResult:
         if not pressure.size or low > pressure.min() or high < pressure.max():
             requested = (low, high)
     if extrusion.sum() < 2:
-        return CavityThroatResult(note="没有退汞数据，无法计算腔喉比。", pressure_range=requested)
+        return CavityThroatResult(note=tr("没有退汞数据，无法计算腔喉比。"), pressure_range=requested)
     if intrusion.sum() < 2:
-        return CavityThroatResult(note="进汞数据不足，无法计算腔喉比。", pressure_range=requested)
+        return CavityThroatResult(note=tr("进汞数据不足，无法计算腔喉比。"), pressure_range=requested)
     # The vendor lists a point whose volume fell back at the highest volume reached before it.
     volume = np.maximum.accumulate(result.cum_volume[intrusion])
     total, base, limits = float(volume[-1]), 0.0, None
     if total <= 0:
-        return CavityThroatResult(note="总进汞量≤0，无法计算腔喉比。", pressure_range=requested)
+        return CavityThroatResult(note=tr("总进汞量≤0，无法计算腔喉比。"), pressure_range=requested)
     if pressure_range is not None:
         # The first points of a run can step down in pressure, so the span is min–max, not first–last.
         if low > pressure.max() or high < pressure.min():
-            return CavityThroatResult(note="所选压力范围与该样品的实测进汞压力范围没有交集。",
+            return CavityThroatResult(note=tr("所选压力范围与该样品的实测进汞压力范围没有交集。"),
                                       pressure_range=(low, high))
         low, high = max(low, float(pressure.min())), min(high, float(pressure.max()))
         # Volume at a limit: Akima through the rising pressures, starting at the lowest point of an
@@ -82,7 +83,7 @@ def calculate_cavity_throat(result, pressure_range=None) -> CavityThroatResult:
             total = at_high if cut_high else total
             extrusion &= (result.pressure >= low) & (result.pressure <= high)
             if extrusion.sum() < 2 or pressure.size < 2 or total <= base:
-                return CavityThroatResult(note="所选压力范围内的进汞或退汞点不足，无法计算腔喉比。",
+                return CavityThroatResult(note=tr("所选压力范围内的进汞或退汞点不足，无法计算腔喉比。"),
                                           pressure_range=limits)
     measured = result.cum_volume if result.measured_volume is None else result.measured_volume
     # Extrusion can only release mercury: running minimum from its own first point.
@@ -91,12 +92,12 @@ def calculate_cavity_throat(result, pressure_range=None) -> CavityThroatResult:
         if not nodes or v > nodes[-1][0]:  # of equal volumes keep the lowest pressure
             nodes.append((v, p))
     if len(nodes) < 2:
-        return CavityThroatResult(note="退汞段体积没有变化，无法计算腔喉比。", pressure_range=limits)
+        return CavityThroatResult(note=tr("退汞段体积没有变化，无法计算腔喉比。"), pressure_range=limits)
     x = np.array([n[0] for n in nodes])
     y = 1.0 / np.array([n[1] for n in nodes])
     inside = (volume >= x[0]) & (volume <= x[-1])
     if not inside.any():
-        return CavityThroatResult(note="进汞点的体积均不在退汞曲线的体积范围内。", pressure_range=limits)
+        return CavityThroatResult(note=tr("进汞点的体积均不在退汞曲线的体积范围内。"), pressure_range=limits)
     theta = math.cos(math.radians(float(result.metadata.get("adv_contact_angle_deg") or 130.0)))
     receding = math.cos(math.radians(float(result.metadata.get("rec_contact_angle_deg") or 130.0)))
     inverse_pressure = _akima_repeated_end(x, y, volume[inside])

@@ -67,7 +67,7 @@ def test_copy_single_metric_adds_names_and_sample_only_copy(copy_window):
     QtTest.QTest.mouseClick(table.viewport(), QtCore.Qt.LeftButton, pos=table.visualRect(index).center())
     window._copy_pore_structure_selection()
     assert app.clipboard().text().splitlines() == [
-        "样品\t曲折度", f"R1C0\tR1C{last_column}",
+        "样品\t颗粒内孔隙率 (%)", f"R1C0\tR1C{last_column}",
     ]
     frozen = table._frozen_table
     QtTest.QTest.mouseClick(frozen.viewport(), QtCore.Qt.LeftButton, pos=frozen.visualRect(table.model().index(1, 0)).center())

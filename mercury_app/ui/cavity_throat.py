@@ -5,6 +5,7 @@ from pyqtgraph.Qt import QtCore, QtWidgets
 
 from mercury_app.core.cavity_throat import PERCENT_LABEL, RATIO_LABEL, calculate_cavity_throat
 from .plots import make_plot, plot_cavity_throat, plot_pressure_volume_multi, set_sample_curve_selected_plots
+from mercury_app.i18n import tr
 
 
 class CavityThroatPage(QtWidgets.QWidget):
@@ -28,8 +29,8 @@ class CavityThroatPage(QtWidgets.QWidget):
         self.issue.setTextFormat(QtCore.Qt.PlainText)
         self.issue.setWordWrap(True)
         self.issue.setContentsMargins(8, 4, 8, 0)
-        self.plot = make_plot("腔喉比", RATIO_LABEL, PERCENT_LABEL)  # curves end at the right edge
-        self.pressure_plot = make_plot("压力 - 累计孔体积", "累计孔体积 (mL/g)", "压力 (psia)")
+        self.plot = make_plot(tr("腔喉比"), tr(RATIO_LABEL), tr(PERCENT_LABEL))  # curves end at the right edge
+        self.pressure_plot = make_plot(tr("压力 - 累计孔体积"), tr("累计孔体积 (mL/g)"), tr("压力 (psia)"))
         self.endpoints = endpoint_controls(window, self.pressure_plot)
         upper = QtWidgets.QWidget()
         top = QtWidgets.QVBoxLayout(upper)

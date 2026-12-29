@@ -52,7 +52,7 @@ def table_harness(qt_runtime, tmp_path, monkeypatch):
 def test_toggle_preserves_values_and_uses_shared_export_setting(table_harness):
     window, table, controller, calls = table_harness
     identities = [id(result) for result in window.results]
-    assert (table.rowCount(), table.columnCount()) == (9, 3)
+    assert (table.rowCount(), table.columnCount()) == (12, 3)
     assert table.horizontalHeaderItem(0).text() == "参数"
     assert table.horizontalHeaderItem(1).text() == "样品2.SMP"
     assert table.item(3, 1).text() == "17.1235"
@@ -61,7 +61,7 @@ def test_toggle_preserves_values_and_uses_shared_export_setting(table_harness):
     table.selectAll()
     button = table.frozen_header().transpose_button
     QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
-    assert (table.rowCount(), table.columnCount()) == (2, 10)
+    assert (table.rowCount(), table.columnCount()) == (2, 13)
     assert table.horizontalHeaderItem(0).text() == "样品"
     assert table.item(0, 4).text() == "17.1235"
     assert not table.selectedIndexes()
@@ -107,10 +107,10 @@ def test_sample_mapping_and_frozen_columns_survive_import_and_clear(table_harnes
     window.results.clear()
     window.pore_structure_results.clear()
     controller.refresh()
-    assert (table.rowCount(), table.columnCount()) == (9, 1)
+    assert (table.rowCount(), table.columnCount()) == (12, 1)
     assert not controller.sample_items(0)
     controller.set_samples_as_columns(False)
-    assert (table.rowCount(), table.columnCount()) == (0, 10)
+    assert (table.rowCount(), table.columnCount()) == (0, 13)
 
 
 def test_preference_change_reuses_direction_control(table_harness):
@@ -119,7 +119,7 @@ def test_preference_change_reuses_direction_control(table_harness):
     controller.set_samples_as_columns(window.app_settings.samples_as_columns)
     assert not table._transposed
     assert "作为列" in table.frozen_header().transpose_button.toolTip()
-    assert len(controller.sample_items(0)) == 10
+    assert len(controller.sample_items(0)) == 13
 
 
 def test_main_window_transposed_hover_copy_scroll_sort_and_clear(qt_runtime, capsys):
@@ -165,12 +165,12 @@ def test_main_window_transposed_hover_copy_scroll_sort_and_clear(qt_runtime, cap
         window.sort_samples_by_file_name(False)
         assert table.horizontalHeaderItem(1).text() == "样品7.SMP"
         window.clear_sample_list()
-        assert (table.rowCount(), table.columnCount()) == (9, 1)
+        assert (table.rowCount(), table.columnCount()) == (12, 1)
         assert not window.results
         window.load_file(source)
-        assert (table.rowCount(), table.columnCount()) == (9, 2)
+        assert (table.rowCount(), table.columnCount()) == (12, 2)
         window.delete_sample(0)
-        assert (table.rowCount(), table.columnCount()) == (9, 1)
+        assert (table.rowCount(), table.columnCount()) == (12, 1)
     finally:
         qt_runtime.processEvents()
         window.close()

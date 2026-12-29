@@ -240,6 +240,14 @@ class TelemetryClient:
         return self._endpoint
 
     @property
+    def identity(self) -> tuple[str | None, str | None]:
+        """(installation ID, run ID) while statistics are on, else (None, None)."""
+        with self._condition:
+            if not self._active_locked():
+                return None, None
+            return self._install_id, self._session_id
+
+    @property
     def pending_count(self) -> int:
         with self._condition:
             cutoff = time.time() - MAX_QUEUE_AGE_SECONDS

@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 
 from .rock_core import CoreInputs
+from mercury_app.i18n import tr
 
 
 PUBLIC_COLUMNS = (
@@ -141,13 +142,13 @@ class SegmentMetrics:
 
     def as_display_rows(self) -> list[tuple[str, str]]:
         return [
-            ("压力范围", _fmt_range(self.pressure_min, self.pressure_max, "psia")),
-            ("孔径范围", _fmt_range(self.diameter_min, self.diameter_max, "nm")),
-            ("孔容", _fmt(self.pore_volume, "mL/g")),
-            ("孔容占比", _fmt(self.pore_volume_percent, "%")),
-            ("峰值孔径", _fmt(self.peak_diameter, "nm")),
-            ("峰值 dV/dlogD", _fmt(self.peak_value, "mL/g")),
-            ("数据点数", str(self.point_count)),
+            (tr("压力范围"), _fmt_range(self.pressure_min, self.pressure_max, "psia")),
+            (tr("孔径范围"), _fmt_range(self.diameter_min, self.diameter_max, "nm")),
+            (tr("孔容"), _fmt(self.pore_volume, "mL/g")),
+            (tr("孔容占比"), _fmt(self.pore_volume_percent, "%")),
+            (tr("峰值孔径"), _fmt(self.peak_diameter, "nm")),
+            (tr("峰值 dV/dlogD"), _fmt(self.peak_value, "mL/g")),
+            (tr("数据点数"), str(self.point_count)),
         ]
 
 

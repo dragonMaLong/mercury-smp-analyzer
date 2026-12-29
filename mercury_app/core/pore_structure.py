@@ -8,6 +8,7 @@ from scipy.optimize import minimize_scalar
 
 from .metrics import summary_metrics
 from .models import MercuryResult
+from mercury_app.i18n import tr
 
 
 NM2_TO_MDARCY = 1.0e-18 / 9.869233e-16
@@ -32,6 +33,8 @@ class PoreStructureOptions:
     pore_shape_exponent: float = 1.0
     use_entered_threshold_pressure: bool = False
     threshold_pressure_psia: float | None = None
+    # Intrusion below this pressure is taken as filling of the voids between particles.
+    interparticle_pressure_limit_psia: float = 50.0
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,9 @@ class PoreStructureResult:
     threshold_is_calculated: bool
     conductivity_is_calculated: bool
     warning: str = ""
+    interparticle_pressure_limit_psia: float = float("nan")
+    interparticle_porosity_percent: float = float("nan")
+    intraparticle_porosity_percent: float = float("nan")
 
     @property
     def is_valid(self) -> bool:
@@ -58,12 +64,12 @@ class PoreStructureResult:
 
     def as_display_lines(self) -> list[str]:
         return [
-            f"渗透率：{_fmt(self.permeability_md, 4)} mdarcy",
-            f"阈值压力：{_fmt(self.threshold_pressure_psia, 2)} psia",
-            f"特征长度：{_fmt(self.characteristic_length_nm, 2)} nm",
-            f"传导形成因子：{_fmt(self.conductivity_formation_factor, 4)}",
-            f"曲折因子：{_fmt(self.tortuosity_factor, 4)}",
-            f"曲折度：{_fmt(self.tortuosity, 4)}",
+            tr("渗透率：{0} mdarcy", _fmt(self.permeability_md, 4)),
+            tr("阈值压力：{0} psia", _fmt(self.threshold_pressure_psia, 2)),
+            tr("特征长度：{0} nm", _fmt(self.characteristic_length_nm, 2)),
+            tr("传导形成因子：{0}", _fmt(self.conductivity_formation_factor, 4)),
+            tr("曲折因子：{0}", _fmt(self.tortuosity_factor, 4)),
+            tr("曲折度：{0}", _fmt(self.tortuosity, 4)),
         ]
 
 
@@ -103,24 +109,24 @@ def calculate_pore_structure(
     summary = summary_metrics(result)
     pressure, volume, diameter = _intrusion_data(result)
     if pressure.size < 3:
-        return _empty_result(result.sample_name, "有效进汞数据点不足。")
+        return _empty_result(result.sample_name, tr("有效进汞数据点不足。"))
 
     total_volume = float(volume[-1])
     if not _positive(total_volume):
-        return _empty_result(result.sample_name, "总进汞量≤0，孔结构指标不可计算。")
+        return _empty_result(result.sample_name, tr("总进汞量≤0，孔结构指标不可计算。"))
     # Normalised selection; None when the whole intrusion branch is analysed.
     selection = None
     if pressure_min is not None or pressure_max is not None:
         lo = float(pressure[0] if pressure_min is None else pressure_min)
         hi = float(pressure[-1] if pressure_max is None else pressure_max)
         if not (np.isfinite(lo) and np.isfinite(hi)):
-            return _empty_result(result.sample_name, "选区无效。")
+            return _empty_result(result.sample_name, tr("选区无效。"))
         lo, hi = sorted((lo, hi))
         lo, hi = max(lo, float(pressure[0])), min(hi, float(pressure[-1]))
         if np.count_nonzero((pressure >= lo) & (pressure <= hi)) < 3:
             # Never fall back to the whole curve: that would present
             # full-curve numbers as the result of the selection.
-            return _empty_result(result.sample_name, "选区实测点不足（少于 3 个），无法计算。")
+            return _empty_result(result.sample_name, tr("选区实测点不足（少于 3 个），无法计算。"))
         if lo > float(pressure[0]) or hi < float(pressure[-1]):
             selection = (lo, hi)
     curve_pressure, cumulative_percent = _selected_cumulative_percent(
@@ -209,13 +215,16 @@ def calculate_pore_structure(
         bulk_density,
     )
 
+    limit, inter_porosity, intra_porosity = porosity_split(
+        pressure, volume, bulk_density, options.interparticle_pressure_limit_psia)
+
     warnings = []
     if not _positive(bulk_density):
-        warnings.append("缺少有效体积密度")
+        warnings.append(tr("缺少有效体积密度"))
     if not _positive(skeletal_density):
-        warnings.append("缺少有效骨架密度")
+        warnings.append(tr("缺少有效骨架密度"))
     if not _positive(surface_area):
-        warnings.append("缺少有效比表面积")
+        warnings.append(tr("缺少有效比表面积"))
     return PoreStructureResult(
         sample_name=result.sample_name,
         pressure=curve_pressure,
@@ -231,8 +240,31 @@ def calculate_pore_structure(
         skeletal_density_gmL=float(skeletal_density),
         threshold_is_calculated=threshold_is_calculated,
         conductivity_is_calculated=conductivity_is_calculated,
-        warning="；".join(warnings),
+        warning=tr("；").join(warnings),
+        interparticle_pressure_limit_psia=limit,
+        interparticle_porosity_percent=inter_porosity,
+        intraparticle_porosity_percent=intra_porosity,
     )
+
+
+def porosity_split(pressure, volume, bulk_density, pressure_limit) -> tuple[float, float, float]:
+    """(limit, interparticle %, intraparticle %) of the whole intrusion branch.
+
+    The volume intruded up to the filling pressure limit (linear in pressure between
+    measured points) fills the voids between particles; the rest fills pores inside
+    them.  Both are referred to the bulk volume 1 / bulk density, as in PoreMaster.
+    A limit outside the measured pressures assigns all of the volume to one side.
+    """
+    nan = float("nan")
+    limit = _number(pressure_limit)
+    if not (_positive(limit) and _positive(bulk_density)) or len(pressure) == 0:
+        return (limit if _positive(limit) else nan), nan, nan
+    total = float(volume[-1])
+    if limit <= pressure[0]:
+        below = 0.0 if limit < pressure[0] else float(volume[0])
+    else:
+        below = float(np.interp(limit, pressure, volume))
+    return float(limit), 100.0 * below * bulk_density, 100.0 * (total - below) * bulk_density
 
 
 def _selected_cumulative_percent(

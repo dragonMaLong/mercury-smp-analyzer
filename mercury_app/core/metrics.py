@@ -85,6 +85,36 @@ def metrics_for_pressure_range(
     )
 
 
+PSI_TO_PA = 6894.76
+
+
+def compressibility(result: MercuryResult, pressure_min: float, pressure_max: float,
+                    skeletal_density: float) -> tuple[float, float]:
+    """(bulk modulus in N/m², solid compressibility in m²/N) from a pressure range.
+
+    Least-squares line of cumulative intrusion (mL/g) against pressure (psia) over the
+    measured intrusion points inside the range, as PoreMaster does for its tagged points:
+    modulus = 6894.76 / (skeletal density × slope), compressibility = 1 / modulus.
+    Meaningful where the pores are already filled and the curve only rises because the
+    solid is compressed.  NaN when the range holds fewer than two pressures, the slope is
+    not positive, or the density is missing.
+    """
+    nan = (float("nan"), float("nan"))
+    lo, hi = sorted((float(pressure_min), float(pressure_max)))
+    p, v = result.pressure, result.cum_volume
+    inside = np.isfinite(p) & np.isfinite(v) & (result.is_extrusion < 0.5) & (p >= lo) & (p <= hi)
+    p, v = p[inside], v[inside]
+    density = float(skeletal_density) if skeletal_density is not None else float("nan")
+    if p.size < 2 or np.ptp(p) <= 0 or not (np.isfinite(density) and density > 0):
+        return nan
+    centred = p - p.mean()
+    slope = float(np.sum(centred * (v - v.mean())) / np.sum(centred * centred))
+    if not (np.isfinite(slope) and slope > 0):
+        return nan
+    modulus = PSI_TO_PA / (density * slope)
+    return modulus, 1.0 / modulus
+
+
 def summary_metrics(result: MercuryResult, bulk_density_pressure: float | None = None) -> PoreSummary:
     """返回类 MicroActive 的整样品汇总参数。"""
     total_volume = result.total_pore_volume
@@ -197,6 +227,11 @@ def _median_by_cumulative_area(result: MercuryResult, target_area: float) -> tup
 
 def _bulk_density_at_pressure(result: MercuryResult, pressure: float) -> float:
     mass = _metadata_number(result, "sample_mass_g")
+    bulk_volume = _metadata_number(result, "sample_bulk_volume_mL")
+    if np.isfinite(mass) and mass > 0 and np.isfinite(bulk_volume) and bulk_volume > 0:
+        # PRM files give the bulk sample volume directly; as in PoroWin, bulk density is
+        # weight / volume whatever the pressure.
+        return mass / bulk_volume
     bulb_volume = _metadata_number(result, "penetrometer_bulb_volume_mL")
     mercury_mass = _metadata_number(result, "mercury_mass_g")
     mercury_density = _metadata_number(result, "mercury_density_gmL")

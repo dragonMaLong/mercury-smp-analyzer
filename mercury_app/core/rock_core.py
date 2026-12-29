@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from mercury_app.i18n import tr
 
 PSI_TO_MPA = 0.006894757293168
 RELATIVE_LABEL = "相对进汞量 (%)"
@@ -30,13 +31,19 @@ class CoreInputs:
         return self.displacement_enabled is not False
 
 
+# Source-language keys: tables look columns up by these; shown through tr().
+SUGGESTED_PD_HEADER = "排驱压力建议值 (MPa，增量≥1%)"
+CORE_HEADERS = ("半进汞量压力 (MPa)", "半进汞量喉道半径 (μm)", "退汞效率 (%)",
+                "最大进汞量 (mL/g)", "退汞终点剩余汞量 (mL/g)",
+                PD_HEADER, "对应喉道半径 (μm)", "均质系数 α",
+                SUGGESTED_PD_HEADER,
+                "最大汞饱和度 Smax (%)", "最小非饱和孔隙体积 Smin (%)", "残余汞饱和度 SR (%)",
+                "饱和度中值压力 P50 (MPa)", "中值喉道半径 R50 (μm)", "说明")
+
+
 def core_headers() -> list[str]:
-    return ["半进汞量压力 (MPa)", "半进汞量喉道半径 (μm)", "退汞效率 (%)",
-            "最大进汞量 (mL/g)", "退汞终点剩余汞量 (mL/g)",
-            PD_HEADER, "对应喉道半径 (μm)", "均质系数 α",
-            "排驱压力建议值 (MPa，增量≥1%)",
-            "最大汞饱和度 Smax (%)", "最小非饱和孔隙体积 Smin (%)", "残余汞饱和度 SR (%)",
-            "饱和度中值压力 P50 (MPa)", "中值喉道半径 R50 (μm)", "说明"]
+    """The headers in the interface language (for exports)."""
+    return [tr(header) for header in CORE_HEADERS]
 
 
 @dataclass
@@ -144,29 +151,28 @@ def analyze_core(result) -> CoreAnalysis:
     midpoint = _first_crossing(p, v, maximum / 2) if maximum > 0 else np.nan
     notes = []
     if not (maximum > 0):
-        notes.append("缺少有效进汞数据")
+        notes.append(tr("缺少有效进汞数据"))
     if not out.size:
-        notes.append("无退汞段")
+        notes.append(tr("无退汞段"))
     elif not np.isfinite(efficiency):
-        notes.append("退汞终点无效")
+        notes.append(tr("退汞终点无效"))
 
     # Saturation needs the pore volume of the plug, so it exists only with an entered porosity.
     per_volume = saturation_per_volume(result) if maximum > 0 else np.nan
     smax = smin = residual = p50 = np.nan
     if inputs.porosity_percent is not None and maximum > 0:
         if not np.isfinite(per_volume):
-            notes.append("缺少有效孔隙度或体积密度，未换算汞饱和度")
+            notes.append(tr("缺少有效孔隙度或体积密度，未换算汞饱和度"))
         else:
             smax = per_volume * maximum
             smin = 100 - smax
             residual = per_volume * end_volume if end_volume >= 0 else np.nan
             p50 = _first_crossing(p, v, 50 / per_volume)
-            notes.append(f"汞饱和度按孔隙度 {inputs.porosity_percent:g}% 和体积密度 "
-                         f"{per_volume * inputs.porosity_percent / 1e4:.4g} g/mL 换算")
+            notes.append(tr("汞饱和度按孔隙度 {0:g}% 和体积密度 {1:.4g} g/mL 换算", inputs.porosity_percent, per_volume * inputs.porosity_percent / 10000.0))
             if smax > 100 + 1e-9:
-                notes.append("最大汞饱和度超过 100%，Smin 为负值、不能按孔隙比例解读，请核对孔隙度")
+                notes.append(tr("最大汞饱和度超过 100%，Smin 为负值、不能按孔隙比例解读，请核对孔隙度"))
             elif smax < 50:
-                notes.append("最大汞饱和度不足 50%，无饱和度中值压力")
+                notes.append(tr("最大汞饱和度不足 50%，无饱和度中值压力"))
     scale = per_volume if np.isfinite(per_volume) else (100 / maximum if maximum > 0 else np.nan)
     suggestion = _suggested_displacement(p, scale * v) if maximum > 0 else np.nan
     pd = np.nan
@@ -175,16 +181,16 @@ def analyze_core(result) -> CoreAnalysis:
             pd = inputs.displacement_mpa
         elif np.isfinite(suggestion):
             pd = suggestion
-            notes.append(AUTO_PD_NOTE)
+            notes.append(tr(AUTO_PD_NOTE))
     if np.isfinite(pd) and (not p.size or not np.min(p) <= pd <= np.max(p)):
-        notes.append("排驱压力超出测量范围")
+        notes.append(tr("排驱压力超出测量范围"))
         pd = np.nan
     rmax = radius_factor / pd
     alpha = _homogeneity(p, v, radius, pd, rmax, inputs.monotone_volume) if np.isfinite(rmax) else np.nan
 
     values = [midpoint, radius_factor / midpoint, efficiency, maximum,
               end_volume if end_volume >= 0 else np.nan, pd, rmax, alpha, suggestion,
-              smax, smin, residual, p50, radius_factor / p50, "；".join(notes)]
+              smax, smin, residual, p50, radius_factor / p50, tr("；").join(notes)]
     if maximum > 0:
         # Join both branches at reversal for plotting only.
         branch = np.r_[intrusion[-1], out] if out.size else out

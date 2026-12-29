@@ -142,7 +142,7 @@ def test_pore_structure_page_and_left_detail_tabs_exist() -> None:
             "分形维数",
             "岩心结果",
         ]
-        assert window.pore_structure_summary_table.columnCount() == 10
+        assert window.pore_structure_summary_table.columnCount() == 13
         assert window.pore_structure_summary_table.horizontalHeaderItem(1).text() == "压汞比表面积 (m²/g)"
         assert window.pore_structure_summary_table.horizontalHeaderItem(2).text() == "体积密度 (g/mL)"
         assert window.pore_structure_summary_table.horizontalHeaderItem(3).text() == "骨架密度 (g/mL)"

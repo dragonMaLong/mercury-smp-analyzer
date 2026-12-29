@@ -17,7 +17,10 @@ from smp_parser import (  # Reuse the currently validated reverse-engineered par
 
 
 def parse_smp(filepath: str | Path) -> SMPFile:
-    """Parse an SMP file and return the raw SMP structure."""
+    """Parse a sample file (Micromeritics .SMP or Quantachrome .PRM) into the raw structure."""
+    if Path(filepath).suffix.lower() == ".prm":
+        from .prm_parser import parse_prm
+        return parse_prm(filepath)
     return SMPParser().parse(str(filepath))
 
 

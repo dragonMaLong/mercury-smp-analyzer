@@ -36,7 +36,10 @@ from mercury_app.ui.plots import (
     FRACTAL_BACKBONE_COLOR,
     FRACTAL_PERCOLATION_COLOR,
     additional_sample_colors,
+    DISTRIBUTION_X_MODES,
+    DISTRIBUTION_Y_MODES,
     clip_log_curve_to_range,
+    distribution_values,
     link_sample_curve_hover_plots,
     make_plot,
     plot_distribution_multi,
@@ -58,16 +61,25 @@ from mercury_app.ui.import_picker import ImportFilePicker
 from mercury_app.ui.native_import_picker import choose_import_files
 from mercury_app.ui.cavity_throat import CavityThroatPage
 from mercury_app.ui.rock_core import RockCorePage
+from mercury_app import i18n
+from mercury_app.i18n import tr
 
 
 APP_NAME = "MIP综合分析-DragonScience"
 APP_VERSION = __version__
 APP_TITLE = f"{APP_NAME} v{APP_VERSION}"
+LANGUAGE_SETTING_KEY = "ui/language"
+
+
+def app_title() -> str:
+    """The window title in the interface language."""
+    return f"{tr(APP_NAME)} v{APP_VERSION}"
 APP_USER_MODEL_ID = "MercurySmpAnalyzer.Zh"
 APP_ICON_FILE = "mip-dragon-science-logo.ico"
 UPDATE_REPOSITORY = DEFAULT_UPDATE_REPOSITORY
 AUTO_UPDATE_CHECK_DELAY_MS = 3000
-SUPPORTED_SMP_SUFFIXES = (".smp",)
+SUPPORTED_SMP_SUFFIXES = (".smp", ".prm")   # Micromeritics SMP, Quantachrome PRM
+PRM_SMOOTHING_MODES = {"microactive": "MicroActive 平滑", "porowin": "PoroWin 11 点滑动平均"}
 DEFAULT_PORE_STRUCTURE_PRESSURE_REGION = (400.0, 10000.0)
 DEFAULT_FRACTAL_PRESSURE_REGION = (400.0, 10000.0)
 FRACTAL_HEADERS = (
@@ -1047,7 +1059,7 @@ class PressureRegionEndpointControls(QtCore.QObject):
             if not np.isfinite(value):
                 raise ValueError
         except ValueError:
-            self.window.statusBar().showMessage("压力边界必须是有效数字。", 4000)
+            self.window.statusBar().showMessage(tr("压力边界必须是有效数字。"), 4000)
             self.editor.selectAll()
             QtCore.QTimer.singleShot(0, lambda: self.editor.setFocus(QtCore.Qt.OtherFocusReason))
             return
@@ -1107,7 +1119,7 @@ class FileImportDialog(QtWidgets.QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, False)
-        self.setWindowTitle("导入 SMP 文件")
+        self.setWindowTitle(tr("导入压汞文件（SMP / PRM）"))
         self.resize(1060, 640)
         self.setMinimumSize(860, 520)
         self.setAcceptDrops(True)
@@ -1117,15 +1129,15 @@ class FileImportDialog(QtWidgets.QDialog):
         self._available_sort_column = int(available_sort[0]) if available_sort is not None else 0
         self._available_sort_order = available_sort[1] if available_sort is not None else QtCore.Qt.AscendingOrder
 
-        folder_label = QtWidgets.QLabel("文件夹")
+        folder_label = QtWidgets.QLabel(tr("文件夹"))
         self.folder_edit = QtWidgets.QLineEdit(str(self.current_directory))
         self.folder_edit.returnPressed.connect(self._set_directory_from_edit)
         browse_button = QtWidgets.QToolButton()
-        browse_button.setText("选择文件夹")
-        browse_button.setToolTip("浏览文件夹，可直接添加选中文件，也可只选择文件夹")
+        browse_button.setText(tr("选择文件夹"))
+        browse_button.setToolTip(tr("浏览文件夹，可直接添加选中文件，也可只选择文件夹"))
         browse_button.clicked.connect(self._browse_directory)
         refresh_button = QtWidgets.QToolButton()
-        refresh_button.setText("刷新")
+        refresh_button.setText(tr("刷新"))
         refresh_button.clicked.connect(self._scan_directory)
 
         folder_layout = QtWidgets.QHBoxLayout()
@@ -1135,11 +1147,11 @@ class FileImportDialog(QtWidgets.QDialog):
         folder_layout.addWidget(refresh_button)
 
         self.search_edit = QtWidgets.QLineEdit()
-        self.search_edit.setPlaceholderText("按文件名筛选")
+        self.search_edit.setPlaceholderText(tr("按文件名筛选"))
         self.search_edit.textChanged.connect(lambda _text: self._populate_tables())
 
         search_layout = QtWidgets.QHBoxLayout()
-        search_layout.addWidget(QtWidgets.QLabel("筛选"))
+        search_layout.addWidget(QtWidgets.QLabel(tr("筛选")))
         search_layout.addWidget(self.search_edit, 1)
 
         self.available_table = self._make_file_table()
@@ -1149,13 +1161,13 @@ class FileImportDialog(QtWidgets.QDialog):
         self.available_table.itemDoubleClicked.connect(lambda _item: self._move_selected_to_right())
         self.selected_table.itemDoubleClicked.connect(lambda _item: self._move_selected_to_left())
 
-        available_box = self._make_group("可导入 SMP", self.available_table)
-        selected_box = self._make_group("待导入 SMP", self.selected_table)
+        available_box = self._make_group(tr("可导入文件"), self.available_table)
+        selected_box = self._make_group(tr("待导入文件"), self.selected_table)
 
-        self.to_right_button = self._arrow_button(">", "添加选中文件")
-        self.to_left_button = self._arrow_button("<", "移回选中文件")
-        self.all_right_button = self._arrow_button(">>", "添加全部文件")
-        self.all_left_button = self._arrow_button("<<", "全部移回")
+        self.to_right_button = self._arrow_button(">", tr("添加选中文件"))
+        self.to_left_button = self._arrow_button("<", tr("移回选中文件"))
+        self.all_right_button = self._arrow_button(">>", tr("添加全部文件"))
+        self.all_left_button = self._arrow_button("<<", tr("全部移回"))
         self.to_right_button.clicked.connect(self._move_selected_to_right)
         self.to_left_button.clicked.connect(self._move_selected_to_left)
         self.all_right_button.clicked.connect(self._move_all_to_right)
@@ -1167,8 +1179,8 @@ class FileImportDialog(QtWidgets.QDialog):
             move_layout.addWidget(button)
         move_layout.addStretch(1)
 
-        self.move_up_button = self._arrow_button("↑", "上移选中文件")
-        self.move_down_button = self._arrow_button("↓", "下移选中文件")
+        self.move_up_button = self._arrow_button("↑", tr("上移选中文件"))
+        self.move_down_button = self._arrow_button("↓", tr("下移选中文件"))
         self.move_up_button.clicked.connect(lambda: self._move_selected_rows(-1))
         self.move_down_button.clicked.connect(lambda: self._move_selected_rows(1))
         order_layout = QtWidgets.QHBoxLayout()
@@ -1188,9 +1200,9 @@ class FileImportDialog(QtWidgets.QDialog):
         picker_layout.addWidget(selected_panel, 1)
 
         self.count_label = QtWidgets.QLabel("")
-        self.import_button = QtWidgets.QPushButton("开始导入")
+        self.import_button = QtWidgets.QPushButton(tr("开始导入"))
         self.import_button.clicked.connect(self.accept)
-        cancel_button = QtWidgets.QPushButton("取消")
+        cancel_button = QtWidgets.QPushButton(tr("取消"))
         cancel_button.clicked.connect(self.reject)
 
         bottom_layout = QtWidgets.QHBoxLayout()
@@ -1227,7 +1239,7 @@ class FileImportDialog(QtWidgets.QDialog):
     @staticmethod
     def _make_file_table() -> QtWidgets.QTableWidget:
         table = ImportFileTable(0, 4)
-        table.setHorizontalHeaderLabels(["文件名", "格式", "修改时间", "大小"])
+        table.setHorizontalHeaderLabels([tr("文件名"), tr("格式"), tr("修改时间"), tr("大小")])
         table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
         table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
@@ -1277,7 +1289,7 @@ class FileImportDialog(QtWidgets.QDialog):
             try:
                 selection = choose_import_files(int(self.winId()), self.current_directory, SUPPORTED_SMP_SUFFIXES)
             except OSError as exc:
-                QtWidgets.QMessageBox.warning(self, "无法打开文件选择窗口", str(exc))
+                QtWidgets.QMessageBox.warning(self, tr("无法打开文件选择窗口"), str(exc))
                 return
             if selection is None:
                 return
@@ -1303,14 +1315,14 @@ class FileImportDialog(QtWidgets.QDialog):
                 rejected.append(path)
         if rejected:
             QtWidgets.QMessageBox.warning(
-                self, "部分文件未添加",
-                "以下文件不存在或格式不受支持，未加入待导入列表：\n" + "\n".join(str(path) for path in rejected),
+                self, tr("部分文件未添加"),
+                tr("以下文件不存在或格式不受支持，未加入待导入列表：\n") + "\n".join(str(path) for path in rejected),
             )
         if directory is None and not paths:
             return
         directory = Path(directory) if directory is not None else paths[0].parent
         if not directory.is_dir():
-            QtWidgets.QMessageBox.warning(self, "文件夹不存在", str(directory))
+            QtWidgets.QMessageBox.warning(self, tr("文件夹不存在"), str(directory))
             return
         if self.current_directory != directory:
             self.search_edit.clear()
@@ -1324,7 +1336,7 @@ class FileImportDialog(QtWidgets.QDialog):
     def _set_directory_from_edit(self) -> None:
         directory = Path(self.folder_edit.text().strip())
         if not directory.is_dir():
-            QtWidgets.QMessageBox.warning(self, "文件夹不存在", str(directory))
+            QtWidgets.QMessageBox.warning(self, tr("文件夹不存在"), str(directory))
             self.folder_edit.setText(str(self.current_directory))
             return
         self.current_directory = directory
@@ -1341,7 +1353,7 @@ class FileImportDialog(QtWidgets.QDialog):
                 if path.is_file() and path.suffix.lower() in SUPPORTED_SMP_SUFFIXES and self._path_key(path) not in selected
             ]
         except OSError as exc:
-            QtWidgets.QMessageBox.warning(self, "无法读取文件夹", str(exc))
+            QtWidgets.QMessageBox.warning(self, tr("无法读取文件夹"), str(exc))
             files = []
         self._available_paths = sorted(files, key=lambda path: path.name.lower())
         self._populate_tables()
@@ -1482,7 +1494,7 @@ class FileImportDialog(QtWidgets.QDialog):
             and max(self._selected_rows(self.selected_table), default=-1) < len(self._selected_paths) - 1
         )
         self.import_button.setEnabled(bool(self._selected_paths))
-        self.count_label.setText(f"可导入 {len(self._available_paths)} 个，待导入 {len(self._selected_paths)} 个")
+        self.count_label.setText(tr("可导入 {0} 个，待导入 {1} 个", len(self._available_paths), len(self._selected_paths)))
 
     @staticmethod
     def _selected_rows(table: QtWidgets.QTableWidget) -> list[int]:
@@ -1529,6 +1541,11 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.mayer_pressure_region_label_timer.setInterval(DISTRIBUTION_REGION_LABEL_HIDE_MS)
         self.mayer_pressure_region_label_timer.timeout.connect(self._hide_mayer_pressure_region_labels)
         self.distribution_curve_data = []
+        # Branches drawn on the distribution plot, per sample: id(result) -> (intrusion, extrusion).
+        self.distribution_branches = {}
+        self.distribution_y_mode = "log"
+        self.distribution_x_mode = "diameter"
+        self._updating_distribution_controls = False
         self.mayer_stowe_results = []
         self.pore_structure_results = []
         self.pore_structure_options = {}
@@ -1590,6 +1607,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self._update_progress_dialog = None
         self._available_update_info = None
         self.settings = QtCore.QSettings("DragonScience", "MercurySmpAnalyzerZh")
+        # Before any widget is built, so every text is created in the saved language.
+        i18n.set_language(self.settings.value(LANGUAGE_SETTING_KEY, i18n.current_language()))
+        i18n.add_listener(self._on_language_changed)
         self.import_directory = self._read_directory_setting("import_directory")
         self.app_settings = AppSettings.from_settings(self.settings, self.import_directory)
         self._import_available_sort = (
@@ -1598,12 +1618,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
 
         self.setAcceptDrops(True)
-        self.setWindowTitle(APP_TITLE)
+        self.setWindowTitle(app_title())
         self.resize(1200, 760)
 
-        open_button = QtWidgets.QPushButton("导入文件")
+        open_button = QtWidgets.QPushButton(tr("导入文件"))
         open_button.clicked.connect(self.open_files)
-        export_button = QtWidgets.QPushButton("导出文件")
+        export_button = QtWidgets.QPushButton(tr("导出文件"))
         export_button.clicked.connect(self.export_xls)
         self.settings_button = QtWidgets.QToolButton()
         self.settings_button.setIcon(make_gear_icon())
@@ -1611,7 +1631,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.settings_button.setFixedSize(28, 32)
         self.settings_button.setAutoRaise(True)
         self.settings_button.setCursor(QtCore.Qt.PointingHandCursor)
-        self.settings_button.setToolTip("软件设置")
+        self.settings_button.setToolTip(tr("软件设置"))
         self.settings_button.clicked.connect(self.show_app_settings)
         self.update_available_button = QtWidgets.QToolButton()
         self.update_available_button.setIcon(_make_update_available_icon(28))
@@ -1619,21 +1639,22 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.update_available_button.setFixedSize(32, 32)
         self.update_available_button.setAutoRaise(True)
         self.update_available_button.setCursor(QtCore.Qt.PointingHandCursor)
-        self.update_available_button.setToolTip("发现新版本，点击更新")
+        self.update_available_button.setToolTip(tr("发现新版本，点击更新"))
         self.update_available_button.clicked.connect(self._show_pending_update_dialog)
         self.update_available_button.hide()
-        self.update_button = QtWidgets.QPushButton("软件更新")
-        self.update_button.setToolTip("联网检查 Gitee/GitHub 更新源中是否有新版")
+        self.update_button = QtWidgets.QPushButton(tr("软件更新"))
+        self.update_button.setToolTip(tr("联网检查 Gitee/GitHub 更新源中是否有新版"))
         self.update_button.clicked.connect(self.check_for_updates)
-        for button in (open_button, export_button, self.update_button):
+        self._toolbar_buttons = [(button, 96) for button in (open_button, export_button, self.update_button)]
+        for button, _width in self._toolbar_buttons:
             button.setFixedHeight(32)
             button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
-            button.setFixedWidth(96)
+        self._fit_toolbar_buttons()
 
         self.pressure_plot = make_plot(
-            "压力 - 累计孔体积",
-            "累计孔体积 (mL/g)",
-            "压力 (psia)",
+            tr("压力 - 累计孔体积"),
+            tr("累计孔体积 (mL/g)"),
+            tr("压力 (psia)"),
         )
         self._connect_pressure_log_controls()
         setattr(self.pressure_plot, "_click_projection_ignore_callback", self._ignore_pressure_coordinate_click)
@@ -1641,9 +1662,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self._on_pressure_view_range_changed
         )
         self.distribution_plot = make_plot(
-            "孔径分布",
+            tr("孔径分布"),
             "dV/dlogD (mL/g)",
-            "孔径 (nm)",
+            tr("孔径 (nm)"),
             legend_position="right",
         )
         self._connect_distribution_log_controls()
@@ -1652,21 +1673,21 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self._on_distribution_view_range_changed
         )
         self.mayer_stowe_cumulative_plot = make_plot(
-            "Mayer–Stowe 累积体积粗于粒径",
-            "累积体积粗于该粒径 (%)",
-            "Mayer–Stowe 粒径 (nm)",
+            tr("Mayer–Stowe 累积体积粗于粒径"),
+            tr("累积体积粗于该粒径 (%)"),
+            tr("Mayer–Stowe 粒径 (nm)"),
             legend_position="right",
         )
         self.mayer_stowe_incremental_plot = make_plot(
-            "Mayer–Stowe 增量体积分布",
+            tr("Mayer–Stowe 增量体积分布"),
             "% Inc. Vol. (%)",
-            "Mayer–Stowe 粒径 (nm)",
+            tr("Mayer–Stowe 粒径 (nm)"),
             legend_position="right",
         )
         self.mayer_pressure_plot = make_plot(
-            "压力 - 累计孔体积",
-            "累计孔体积 (mL/g)",
-            "压力 (psia)",
+            tr("压力 - 累计孔体积"),
+            tr("累计孔体积 (mL/g)"),
+            tr("压力 (psia)"),
         )
         self._connect_mayer_pressure_log_controls()
         setattr(
@@ -1678,28 +1699,28 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self._on_mayer_pressure_view_range_changed
         )
         self.pore_structure_percent_plot = make_plot(
-            "累计体积百分比",
-            "累计体积 (%)",
-            "压力 (psia)",
+            tr("累计体积百分比"),
+            tr("累计体积 (%)"),
+            tr("压力 (psia)"),
             legend_position="right",
         )
         self.pore_structure_pressure_plot = make_plot(
-            "压力 - 累计孔体积",
-            "累计孔体积 (mL/g)",
-            "压力 (psia)",
+            tr("压力 - 累计孔体积"),
+            tr("累计孔体积 (mL/g)"),
+            tr("压力 (psia)"),
         )
         self.pore_pressure_endpoints = PressureRegionEndpointControls(self, self.pore_structure_pressure_plot)
         self.fractal_plot = make_plot(
-            "分形维数",
-            "体积 (mL/g)",
-            "压力 (psia)",
+            tr("分形维数"),
+            tr("体积 (mL/g)"),
+            tr("压力 (psia)"),
             legend_position="right",
             plain_left_axis=True,
         )
         self.fractal_pressure_plot = make_plot(
-            "压力 - 累计孔体积",
-            "累计孔体积 (mL/g)",
-            "压力 (psia)",
+            tr("压力 - 累计孔体积"),
+            tr("累计孔体积 (mL/g)"),
+            tr("压力 (psia)"),
         )
         self.fractal_pressure_endpoints = PressureRegionEndpointControls(self, self.fractal_pressure_plot)
         self.rock_core_page = RockCorePage(self, NumericTableWidgetItem, PressureRegionEndpointControls)
@@ -1740,7 +1761,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
 
         self.plot_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
-        self.plot_splitter.addWidget(self.distribution_plot)
+        self.plot_splitter.addWidget(self._build_distribution_upper())
         self.plot_splitter.addWidget(self.pressure_plot)
         self.plot_splitter.setChildrenCollapsible(False)
         self.plot_splitter.setHandleWidth(8)
@@ -1760,8 +1781,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
 
         self.mayer_stowe_plot_tabs = QtWidgets.QTabWidget()
-        self.mayer_stowe_plot_tabs.addTab(self.mayer_stowe_incremental_plot, "增量体积分布")
-        self.mayer_stowe_plot_tabs.addTab(self.mayer_stowe_cumulative_plot, "累计体积")
+        self.mayer_stowe_plot_tabs.addTab(self.mayer_stowe_incremental_plot, tr("增量体积分布"))
+        self.mayer_stowe_plot_tabs.addTab(self.mayer_stowe_cumulative_plot, tr("累计体积"))
 
         mayer_stowe_page = QtWidgets.QWidget()
         mayer_stowe_layout = QtWidgets.QVBoxLayout(mayer_stowe_page)
@@ -1781,12 +1802,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         pore_structure_page = self._build_pore_structure_page()
 
         self.analysis_tabs = QtWidgets.QTabWidget()
-        self.analysis_tabs.addTab(self.plot_splitter, "孔径分布")
+        self.analysis_tabs.addTab(self.plot_splitter, tr("孔径分布"))
         self.analysis_tabs.addTab(mayer_stowe_page, "Mayer Stowe")
-        self.analysis_tabs.addTab(pore_structure_page, "孔结构")
-        self.analysis_tabs.addTab(self.cavity_page, "腔喉比")
-        self.analysis_tabs.addTab(self._build_fractal_dimension_page(), "分形维数")
-        self.analysis_tabs.addTab(self.rock_core_page, "岩心分析")
+        self.analysis_tabs.addTab(pore_structure_page, tr("孔结构"))
+        self.analysis_tabs.addTab(self.cavity_page, tr("腔喉比"))
+        self.analysis_tabs.addTab(self._build_fractal_dimension_page(), tr("分形维数"))
+        self.analysis_tabs.addTab(self.rock_core_page, tr("岩心分析"))
 
         side_panel = QtWidgets.QWidget()
         side_layout = QtWidgets.QVBoxLayout(side_panel)
@@ -1808,7 +1829,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.select_all_check.setCheckState(QtCore.Qt.Checked)
         self.select_all_check.setFixedSize(14, 14)
         self.select_all_check.setCursor(QtCore.Qt.PointingHandCursor)
-        self.select_all_check.setToolTip("显示或隐藏全部样品")
+        self.select_all_check.setToolTip(tr("显示或隐藏全部样品"))
         self.select_all_check.stateChanged.connect(self.on_select_all_changed)
         self.select_all_check.setStyleSheet(
             """
@@ -1831,7 +1852,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
 
         self.sample_list = SampleTableWidget(0, 5)
-        self.sample_list.setHorizontalHeaderLabels(["", "文件名", "测试时间", "接触角", "表面张力"])
+        self.sample_list.setHorizontalHeaderLabels(["", tr("文件名"), tr("测试时间"), tr("接触角"), tr("表面张力")])
         sample_header = self.sample_list.horizontalHeader()
         sample_header.setVisible(True)
         sample_header.setSectionsMovable(False)
@@ -1844,8 +1865,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         sample_header.sectionClicked.connect(self.on_sample_header_clicked)
         sample_header.sectionResized.connect(self._position_header_controls)
         self.sample_list.frozen_header().sectionResized.connect(self._position_header_controls)
-        self.sample_list.horizontalHeaderItem(TEST_TIME_COLUMN).setToolTip("点击按测试时间排序")
-        self.sample_list.horizontalHeaderItem(FILE_COLUMN).setToolTip("点击按文件名排序（数字按大小），再次点击反向")
+        self.sample_list.horizontalHeaderItem(TEST_TIME_COLUMN).setToolTip(tr("点击按测试时间排序"))
+        self.sample_list.horizontalHeaderItem(FILE_COLUMN).setToolTip(tr("点击按文件名排序（数字按大小），再次点击反向"))
         self.sample_list.horizontalHeaderItem(ANGLE_COLUMN).setTextAlignment(QtCore.Qt.AlignCenter)
         self.sample_list.horizontalHeaderItem(TENSION_COLUMN).setTextAlignment(QtCore.Qt.AlignCenter)
         self.sample_list.verticalHeader().setVisible(False)
@@ -1918,19 +1939,19 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
         self.select_all_check.setParent(self.sample_list.frozen_header())
         self.select_all_check.show()
-        self.angle_info_title = "进汞接触角/°"
+        self.angle_info_title = tr("进汞接触角/°")
         self.angle_info_text = (
-            "进汞接触角是汞进入孔道时使用的汞-样品接触角。<br><br>"
+            tr("进汞接触角是汞进入孔道时使用的汞-样品接触角。<br><br>"
             "它表示汞对样品表面的非润湿程度。在 Washburn 方程中，它会直接影响压力到孔径的换算，因此修改它会使孔径和孔径分布整体偏移。<br><br>"
             "实际使用中，这个值通常来自代表性表面的接触角测试，或来自实验室针对相似材料验证过的方法参数。<br><br>"
-            "当前值优先使用 SMP/MicroActive 方法中保存的值。如果文件里没有有效值，本软件会使用常见的 Micromeritics 推荐默认值：130°。"
+            "当前值优先使用 SMP/MicroActive 方法中保存的值。如果文件里没有有效值，本软件会使用常见的 Micromeritics 推荐默认值：130°。")
         )
-        self.surface_info_title = "表面张力/dynes/cm"
+        self.surface_info_title = tr("表面张力/dynes/cm")
         self.surface_info_text = (
-            "表面张力是 Washburn 方程中使用的汞表面张力。<br><br>"
+            tr("表面张力是 Washburn 方程中使用的汞表面张力。<br><br>"
             "它描述汞表面的能量状态，会和接触角、压力一起决定计算得到的孔径，因此修改它也会使孔径分布发生偏移。<br><br>"
             "实际使用中，这个值通常来自测试条件下的汞物性数据，或来自实验室/仪器方法中规定的 AutoPore 分析参数。<br><br>"
-            "当前值优先使用 SMP/MicroActive 方法中保存的值。如果文件里没有有效值，本软件会使用常见的 Micromeritics 推荐默认值：485 dynes/cm。"
+            "当前值优先使用 SMP/MicroActive 方法中保存的值。如果文件里没有有效值，本软件会使用常见的 Micromeritics 推荐默认值：485 dynes/cm。")
         )
 
         sample_panel = QtWidgets.QWidget()
@@ -1942,22 +1963,22 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
         self.metrics_stack = QtWidgets.QStackedWidget()
         self._show_empty_metric_table()
-        self.selected_pore_volume_table = self._make_overview_table("样品", "选区孔容 (mL/g)")
+        self.selected_pore_volume_table = self._make_overview_table(tr("样品"), tr("选区孔容 (mL/g)"))
         self.selected_pore_volume_table.horizontalHeader().sectionClicked.connect(
             self._on_selected_pore_volume_header_clicked
         )
         self.pore_structure_summary_table = self._make_pore_structure_summary_table()
         self.analysis_result_table = self._make_sample_result_table(
-            ANALYSIS_HEADERS, self._sort_analysis_results, "分析结果")
+            ANALYSIS_HEADERS, self._sort_analysis_results, tr("分析结果"))
         self.pore_table_controller = PoreTableController(self, self.pore_structure_summary_table, NumericTableWidgetItem)
         self.analysis_table_controller = PoreTableController(
             self, self.analysis_result_table, NumericTableWidgetItem,
             headers=ANALYSIS_HEADERS,
-            sample_values=lambda _sample, result: analysis_values(result, self.segment_metrics.get(id(result))),
+            sample_values=lambda _sample, result: analysis_values(result, self.segment_metrics.get(id(result)), self._entered_skeletal_density(result)),
             sort_handler=self._sort_analysis_results,
         )
         self.fractal_summary_table = self._make_sample_result_table(
-            FRACTAL_HEADERS, self._sort_fractal_summary, "分形维数")
+            FRACTAL_HEADERS, self._sort_fractal_summary, tr("分形维数"))
         self.fractal_table_controller = PoreTableController(
             self, self.fractal_summary_table, NumericTableWidgetItem,
             headers=FRACTAL_HEADERS,
@@ -1974,12 +1995,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             hover_filter.sampleHovered.connect(self._on_sample_table_row_hovered)
             self.detail_sample_hover_filters.append(hover_filter)
         self.detail_tabs = QtWidgets.QTabWidget()
-        self.detail_tabs.addTab(self.metrics_stack, "样品信息")
-        self.detail_tabs.addTab(self.analysis_result_table, "分析结果")
-        self.detail_tabs.addTab(self.selected_pore_volume_table, "选区孔容")
-        self.detail_tabs.addTab(self.pore_structure_summary_table, "孔结构")
-        self.detail_tabs.addTab(self.fractal_summary_table, "分形维数")
-        self.detail_tabs.addTab(self.rock_core_page.table, "岩心结果")
+        self.detail_tabs.addTab(self.metrics_stack, tr("样品信息"))
+        self.detail_tabs.addTab(self.analysis_result_table, tr("分析结果"))
+        self.detail_tabs.addTab(self.selected_pore_volume_table, tr("选区孔容"))
+        self.detail_tabs.addTab(self.pore_structure_summary_table, tr("孔结构"))
+        self.detail_tabs.addTab(self.fractal_summary_table, tr("分形维数"))
+        self.detail_tabs.addTab(self.rock_core_page.table, tr("岩心结果"))
         self.analysis_tabs.currentChanged.connect(self._on_fractal_visibility_changed)
         self.detail_tabs.currentChanged.connect(self._on_fractal_visibility_changed)
         self.detail_tabs.currentChanged.connect(self._refresh_core_if_open)
@@ -2013,13 +2034,14 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         splitter.setSizes([380, 900])
 
         self.setCentralWidget(splitter)
-        self.statusBar().showMessage("导入或拖入 SMP 文件")
+        self.statusBar().showMessage(tr("导入或拖入 SMP / PRM 文件"))
         self._sync_select_all_state()
         QtCore.QTimer.singleShot(0, self._position_header_controls)
         QtCore.QTimer.singleShot(AUTO_UPDATE_CHECK_DELAY_MS, self._auto_check_for_updates)
         self._init_telemetry()
 
     def closeEvent(self, event) -> None:
+        i18n.remove_listener(self._on_language_changed)
         self._close_telemetry()
         super().closeEvent(event)
 
@@ -2029,7 +2051,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
     def check_for_updates(self, _checked: bool = False, *, manual: bool = True) -> None:
         if self._checking_for_updates:
             if manual:
-                self.statusBar().showMessage("正在检查软件更新...", 3000)
+                self.statusBar().showMessage(tr("正在检查软件更新..."), 3000)
             return
 
         self._checking_for_updates = True
@@ -2037,7 +2059,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if update_button is not None:
             update_button.setEnabled(False)
         if manual:
-            self.statusBar().showMessage("正在连接更新源检查软件更新...", 3000)
+            self.statusBar().showMessage(tr("正在连接更新源检查软件更新..."), 3000)
 
         thread = QtCore.QThread(self)
         worker = UpdateCheckWorker(APP_VERSION, UPDATE_REPOSITORY, manual)
@@ -2059,17 +2081,50 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self._finish_update_check(manual)
         if not info.update_available:
             self._set_update_available_indicator(None)
-            message = f"当前已是最新版本 v{info.current_version}"
+            message = tr("当前已是最新版本 v{0}", info.current_version)
             if manual:
-                QtWidgets.QMessageBox.information(self, "软件更新", message)
+                QtWidgets.QMessageBox.information(self, tr("软件更新"), message)
             return
 
         self._set_update_available_indicator(info)
         if not manual:
-            self.statusBar().showMessage(f"发现新版本 v{info.latest_version}，点击软件更新左侧图标即可更新。", 8000)
+            self.statusBar().showMessage(tr("发现新版本 v{0}，点击软件更新左侧图标即可更新。", info.latest_version), 8000)
+            self._show_startup_update_prompt(info)
             return
 
         self._show_update_available_dialog(info)
+
+    def _show_startup_update_prompt(self, info: UpdateInfo) -> None:
+        """Offer an update found by the automatic check, with its release notes, once per version.
+
+        "稍后" and the title-bar × both just close it: the update icon stays for whenever the
+        user wants to update, and the same version is not offered again at later starts
+        (a newer one is).
+        """
+        if not self.isVisible():
+            return
+        if str(self.settings.value("updates/prompt_declined_version", "") or "") == info.latest_version:
+            return
+        if self._ask_startup_update(info):
+            self._download_and_install_update(info)
+        else:
+            self.settings.setValue("updates/prompt_declined_version", info.latest_version)
+
+    def _ask_startup_update(self, info: UpdateInfo) -> bool:
+        release_notes = str(info.release_notes or "").strip() or tr("暂无更新说明。")
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Information)
+        box.setWindowTitle(tr("软件更新"))
+        box.setText(tr("发现新版本 v{0}", info.latest_version))
+        box.setInformativeText(
+            tr("当前版本: v{0}\n最新版本: v{1}\n\n本次更新内容:\n{2}\n\n选择“稍后”后，下次启动不再提示这个版本；可随时点击软件更新左侧的图标更新。", info.current_version, info.latest_version, release_notes))
+        update_button = box.addButton(tr("更新"), QtWidgets.QMessageBox.AcceptRole)
+        later_button = box.addButton(tr("稍后"), QtWidgets.QMessageBox.RejectRole)
+        box.setDefaultButton(update_button)
+        box.setEscapeButton(later_button)
+        exec_func = getattr(box, "exec", None) or box.exec_
+        exec_func()
+        return box.clickedButton() == update_button
 
     def _show_pending_update_dialog(self) -> None:
         info = self._available_update_info
@@ -2079,25 +2134,20 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self._show_update_available_dialog(info)
 
     def _show_update_available_dialog(self, info: UpdateInfo) -> None:
-        title = f"发现新版本 v{info.latest_version}"
-        download_hint = f"安装包: {info.asset_name}" if info.asset_name else "安装包: 自动选择"
+        title = tr("发现新版本 v{0}", info.latest_version)
+        download_hint = tr("安装包: {0}", info.asset_name) if info.asset_name else tr("安装包: 自动选择")
         release_notes = str(info.release_notes or "").strip()
-        notes_hint = f"\n\n本次更新内容:\n{release_notes}" if release_notes else "\n\n本次更新内容:\n暂无更新说明。"
+        notes_hint = tr("\n\n本次更新内容:\n{0}", release_notes) if release_notes else tr("\n\n本次更新内容:\n暂无更新说明。")
         message = (
-            f"当前版本: v{info.current_version}\n"
-            f"最新版本: v{info.latest_version}\n\n"
-            f"来源: DragonScience\n"
-            f"{download_hint}"
-            f"{notes_hint}\n\n"
-            "是否现在下载并重启到新版本？"
+            tr("当前版本: v{0}\n最新版本: v{1}\n\n来源: DragonScience\n{2}{3}\n\n是否现在下载并重启到新版本？", info.current_version, info.latest_version, download_hint, notes_hint)
         )
         box = QtWidgets.QMessageBox(self)
         box.setIcon(QtWidgets.QMessageBox.Information)
-        box.setWindowTitle("软件更新")
+        box.setWindowTitle(tr("软件更新"))
         box.setText(title)
         box.setInformativeText(message)
-        update_button = box.addButton("更新", QtWidgets.QMessageBox.AcceptRole)
-        box.addButton("稍后", QtWidgets.QMessageBox.RejectRole)
+        update_button = box.addButton(tr("更新"), QtWidgets.QMessageBox.AcceptRole)
+        box.addButton(tr("稍后"), QtWidgets.QMessageBox.RejectRole)
         exec_func = getattr(box, "exec", None) or box.exec_
         exec_func()
         if box.clickedButton() == update_button:
@@ -2112,16 +2162,16 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         button.setVisible(has_update)
         button.setEnabled(bool(enabled))
         if has_update:
-            button.setToolTip(f"发现新版本 v{info.latest_version}，点击更新")
+            button.setToolTip(tr("发现新版本 v{0}，点击更新", info.latest_version))
         else:
-            button.setToolTip("发现新版本，点击更新")
+            button.setToolTip(tr("发现新版本，点击更新"))
 
     def _on_update_check_failed(self, message: str, manual: bool) -> None:
         self._finish_update_check(manual)
         if manual:
-            QtWidgets.QMessageBox.warning(self, "软件更新检查失败", message)
+            QtWidgets.QMessageBox.warning(self, tr("软件更新检查失败"), message)
         else:
-            self.statusBar().showMessage(f"自动检查软件更新失败: {message}", 5000)
+            self.statusBar().showMessage(tr("自动检查软件更新失败: {0}", message), 5000)
 
     def _finish_update_check(self, manual: bool) -> None:
         self._checking_for_updates = False
@@ -2137,7 +2187,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _download_and_install_update(self, info: UpdateInfo) -> None:
         if self._update_download_thread is not None:
-            self.statusBar().showMessage("正在下载软件更新...", 3000)
+            self.statusBar().showMessage(tr("正在下载软件更新..."), 3000)
             return
         if not info.download_url and not info.download_parts:
             self._open_update_page(info)
@@ -2167,8 +2217,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         thread.start()
 
     def _show_update_progress(self, info: UpdateInfo) -> None:
-        dialog = QtWidgets.QProgressDialog(f"正在下载 v{info.latest_version}...", None, 0, 100, self)
-        dialog.setWindowTitle("软件更新")
+        dialog = QtWidgets.QProgressDialog(tr("正在下载 v{0}...", info.latest_version), None, 0, 100, self)
+        dialog.setWindowTitle(tr("软件更新"))
         dialog.setWindowModality(QtCore.Qt.WindowModal)
         dialog.setAutoClose(False)
         dialog.setAutoReset(False)
@@ -2200,18 +2250,18 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             dialog.setRange(0, 100)
             value = max(0, min(100, int(downloaded * 100 / total)))
             dialog.setValue(value)
-            dialog.setLabelText(f"正在下载软件更新... {downloaded / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB")
+            dialog.setLabelText(tr("正在下载软件更新... {0:.1f} / {1:.1f} MB", downloaded / 1024 / 1024, total / 1024 / 1024))
         else:
             dialog.setRange(0, 0)
-            dialog.setLabelText(f"正在下载软件更新... {downloaded / 1024 / 1024:.1f} MB")
+            dialog.setLabelText(tr("正在下载软件更新... {0:.1f} MB", downloaded / 1024 / 1024))
 
     def _on_update_download_finished(self, info: UpdateInfo, path: str) -> None:
         dialog = self._update_progress_dialog
         if dialog is not None:
             dialog.setRange(0, 100)
             dialog.setValue(100)
-            dialog.setLabelText("下载完成，正在安装更新...")
-        self.statusBar().showMessage(f"已下载 v{info.latest_version}，正在准备更新，完成后将自动重启。", 3000)
+            dialog.setLabelText(tr("下载完成，正在安装更新..."))
+        self.statusBar().showMessage(tr("已下载 v{0}，正在准备更新，完成后将自动重启。", info.latest_version), 3000)
         QtCore.QTimer.singleShot(800, lambda: self._launch_downloaded_update(path))
 
     def _on_update_download_failed(self, message: str) -> None:
@@ -2265,16 +2315,16 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         url = self._update_download_page()
         box = QtWidgets.QMessageBox(self)
         box.setIcon(QtWidgets.QMessageBox.Warning)
-        box.setWindowTitle("软件更新失败")
-        box.setText("自动更新没有完成，请手动下载新版本。")
+        box.setWindowTitle(tr("软件更新失败"))
+        box.setText(tr("自动更新没有完成，请手动下载新版本。"))
         details = str(message or "").strip()
         if url:
-            link = f"下载地址：\n{url}"
+            link = tr("下载地址：\n{0}", url)
             details = f"{details}\n\n{link}" if details else link
         box.setInformativeText(details)
         box.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        open_button = box.addButton("打开下载页面", QtWidgets.QMessageBox.AcceptRole) if url else None
-        box.addButton("关闭", QtWidgets.QMessageBox.RejectRole)
+        open_button = box.addButton(tr("打开下载页面"), QtWidgets.QMessageBox.AcceptRole) if url else None
+        box.addButton(tr("关闭"), QtWidgets.QMessageBox.RejectRole)
         exec_func = getattr(box, "exec", None) or box.exec_
         exec_func()
         if open_button is not None and box.clickedButton() == open_button:
@@ -2283,7 +2333,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
     def _open_update_page(self, info: UpdateInfo) -> None:
         url = info.download_url or info.release_url
         if not url:
-            QtWidgets.QMessageBox.warning(self, "软件更新", "没有可打开的下载链接。")
+            QtWidgets.QMessageBox.warning(self, tr("软件更新"), tr("没有可打开的下载链接。"))
             return
         QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
 
@@ -2361,11 +2411,44 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         try:
             self.sync_files(file_paths)
         except Exception as exc:
-            QtWidgets.QMessageBox.critical(self, "导入失败", str(exc))
+            QtWidgets.QMessageBox.critical(self, tr("导入失败"), str(exc))
+
+    def set_interface_language(self, language: str) -> None:
+        """Switch the interface language now and keep it for the next start."""
+        language = i18n.normalize_language(language)
+        self.settings.setValue(LANGUAGE_SETTING_KEY, language)
+        i18n.set_language(language)
+
+    def _on_language_changed(self, old: str, new: str) -> None:
+        from mercury_app.ui.retranslate import retranslate_application
+
+        message = self.statusBar().currentMessage()
+        retranslate_application(old, new)
+        self._fit_toolbar_buttons()
+        # Texts built from data (table headers, result rows, plot titles and
+        # legends) are rebuilt in the new language.
+        self.setWindowTitle(app_title())
+        for controller in self.result_table_controllers:
+            controller._layout_signature = None
+        if self.results:
+            self._refresh_after_file_set(active_index=self.active_index)
+        else:
+            for controller in self.result_table_controllers:
+                controller.refresh()
+        if message:
+            self.statusBar().showMessage(i18n.retranslate_text(message, old, new))
+        else:
+            self.statusBar().clearMessage()
+
+    def _fit_toolbar_buttons(self) -> None:
+        # The fixed width fits the Chinese labels; longer translations widen the button instead of clipping.
+        for button, width in self._toolbar_buttons:
+            button.setFixedWidth(max(width, button.fontMetrics().horizontalAdvance(button.text()) + 24))
 
     def show_app_settings(self) -> None:
         dialog = AppSettingsDialog(
             self, self.app_settings, APP_VERSION, import_directory=self.import_directory,
+            language_changed=self.set_interface_language,
         )
         if dialog.exec_() != QtWidgets.QDialog.Accepted:
             return
@@ -2377,7 +2460,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 for s in (previous, self.app_settings)]
         if rock[0] != rock[1] and self.app_settings.rock_parameters_enabled:
             self.statusBar().showMessage(
-                f"岩心分析默认参数（{rock[1][1]:g}°、{rock[1][2]:g} dynes/cm）将用于之后导入的文件。", 8000)
+                tr("岩心分析默认参数（{0:g}°、{1:g} dynes/cm）将用于之后导入的文件。", rock[1][1], rock[1][2]), 8000)
 
     def export_xls(self) -> None:
         selected_results = [
@@ -2386,7 +2469,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             if visible
         ]
         if not selected_results:
-            QtWidgets.QMessageBox.information(self, "导出文件", "没有选中的 SMP 文件可导出。")
+            QtWidgets.QMessageBox.information(self, tr("导出文件"), tr("没有选中的 SMP 文件可导出。"))
             return
         self._export_results(selected_results)
 
@@ -2395,14 +2478,14 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
         if not selected_results:
             return
-        filters = {"xlsx": "Excel 工作簿 (*.xlsx)", "pdf": "PDF 报告 (*.pdf)"}
+        filters = {"xlsx": tr("Excel 工作簿 (*.xlsx)"), "pdf": tr("PDF 报告 (*.pdf)")}
         default_format = self.app_settings.export_format
         offered = [file_format] if file_format in filters else [default_format] + [
             key for key in filters if key != default_format
         ]
-        default_name = f"压汞导出_{len(selected_results)}个样品.{offered[0]}"
+        default_name = tr("压汞导出_{0}个样品.{1}", len(selected_results), offered[0])
         file_path, chosen_filter = QtWidgets.QFileDialog.getSaveFileName(
-            self, "导出文件", str(self.app_settings.export_directory / default_name),
+            self, tr("导出文件"), str(self.app_settings.export_directory / default_name),
             ";;".join(filters[key] for key in offered), filters[offered[0]],
         )
         if not file_path:
@@ -2414,7 +2497,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             file_path += f".{suffix}"
         if file_path != dialog_path and Path(file_path).exists():
             answer = QtWidgets.QMessageBox.question(
-                self, "确认覆盖", f"文件已存在，是否覆盖？\n{file_path}",
+                self, tr("确认覆盖"), tr("文件已存在，是否覆盖？\n{0}", file_path),
                 QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No,
             )
             if answer != QtWidgets.QMessageBox.Yes:
@@ -2452,7 +2535,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 "export", format=suffix, status="failure", error_code="write_error",
                 duration_ms=min(86400000, max(0, int((time.monotonic() - started) * 1000))),
             )
-            QtWidgets.QMessageBox.critical(self, "导出失败", str(exc))
+            QtWidgets.QMessageBox.critical(self, tr("导出失败"), str(exc))
             return
         QtWidgets.QApplication.restoreOverrideCursor()
         self.app_settings.export_directory = Path(file_path).parent
@@ -2461,9 +2544,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             "export", format=suffix, status="success", error_code="none",
             duration_ms=min(86400000, max(0, int((time.monotonic() - started) * 1000))),
         )
-        self.statusBar().showMessage(f"已导出: {file_path}", 6000)
+        self.statusBar().showMessage(tr("已导出: {0}", file_path), 6000)
         QtWidgets.QMessageBox.information(
-            self, "导出完成", f"已导出 {len(selected_results)} 个样品到：\n{file_path}",
+            self, tr("导出完成"), tr("已导出 {0} 个样品到：\n{1}", len(selected_results), file_path),
         )
 
     def _load_sample(self, file_path):
@@ -2493,13 +2576,23 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
     def append_files(self, file_paths) -> None:
         existing_paths = {str(result.metadata.get("file_path", "")).lower() for result in self.results}
         new_results = []
+        errors = []
+        failed: list[tuple[str, str]] = []
         for file_path in file_paths:
-            result = self._load_file_with_telemetry(file_path, self._load_sample)
+            try:
+                result = self._load_file_with_telemetry(file_path, self._load_sample)
+            except (OSError, ValueError) as exc:
+                # One unreadable file does not stop the others (dragging a mixed batch).
+                errors.append(f"{Path(file_path).name}: {exc}")
+                failed.append((str(file_path), "io_error" if isinstance(exc, OSError) else "parse_error"))
+                continue
             key = str(result.metadata.get("file_path", "")).lower()
             if key not in existing_paths:
                 existing_paths.add(key)
                 new_results.append(result)
 
+        if errors:
+            self._show_import_failures(errors, failed)
         if not new_results:
             return
 
@@ -2538,6 +2631,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         }
         new_results = []
         errors = []
+        failed: list[tuple[str, str]] = []
         seen_keys: set[str] = set()
         for file_path in file_paths:
             path = Path(file_path)
@@ -2555,11 +2649,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 result = self._load_file_with_telemetry(path, self._load_sample)
             except (OSError, ValueError) as exc:
                 errors.append(f"{path.name}: {exc}")
+                failed.append((str(path), "io_error" if isinstance(exc, OSError) else "parse_error"))
                 continue
             new_results.append(result)
 
         if errors:
-            QtWidgets.QMessageBox.warning(self, "部分文件未加载", "\n".join(errors))
+            self._show_import_failures(errors, failed)
         if not new_results:
             return
 
@@ -2599,7 +2694,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         mayer_region: list[float] | None = None,
         active_index: int | None = None,
     ) -> None:
-        self.setWindowTitle(APP_TITLE)
+        self.setWindowTitle(app_title())
         self._expand_sample_colors()
         self._build_metric_tabs(active_index=active_index)
         self._redraw_plots()
@@ -2623,29 +2718,24 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def add_dropped_files(self, file_paths: list[str]) -> None:
         if not file_paths:
-            self.statusBar().showMessage("拖入的文件里没有 SMP 文件。", 4000)
+            self.statusBar().showMessage(tr("拖入的文件里没有 SMP 或 PRM 文件。"), 4000)
             return
         try:
             before_count = len(self.results)
             self.append_files(file_paths)
         except Exception as exc:
-            QtWidgets.QMessageBox.critical(self, "拖拽导入失败", str(exc))
+            QtWidgets.QMessageBox.critical(self, tr("拖拽导入失败"), str(exc))
             return
 
         added_count = len(self.results) - before_count
         if added_count > 0:
-            self.statusBar().showMessage(f"已通过拖拽导入 {added_count} 个 SMP 文件。", 5000)
+            self.statusBar().showMessage(tr("已通过拖拽导入 {0} 个文件。", added_count), 5000)
         else:
-            self.statusBar().showMessage("拖入的 SMP 文件已在列表中。", 5000)
+            self.statusBar().showMessage(tr("拖入的文件已在列表中。"), 5000)
 
     def _redraw_plots(self) -> None:
         self._refresh_core_if_open()
-        self.distribution_curve_data = plot_distribution_multi(
-            self.distribution_plot,
-            self.results,
-            self.visible_results,
-            self.sample_colors,
-        )
+        self._plot_distribution()
         plot_pressure_volume_multi(self.pressure_plot, self.results, self.visible_results, self.sample_colors)
         plot_pressure_volume_multi(self.mayer_pressure_plot, self.results, self.visible_results, self.sample_colors)
         self.update_pore_structure()
@@ -2825,7 +2915,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         column = self.sample_list.columnAt(position.x())
         if index < 0 or index >= len(self.results) or column < 0:
             menu = QtWidgets.QMenu(self.sample_list)
-            clear_action = menu.addAction("清空列表")
+            clear_action = menu.addAction(tr("清空列表"))
             clear_action.setEnabled(bool(self.results))
             chosen = menu.exec_(self.sample_list.viewport().mapToGlobal(position))
             if chosen == clear_action:
@@ -2867,17 +2957,17 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             value_key = "adv_contact_angle_deg" if column == ANGLE_COLUMN else "surface_tension_dynes_cm"
             value = self.results[index].metadata.get(value_key)
             value_text = self._format_parameter_value(value, "")
-            label = "接触角" if column == ANGLE_COLUMN else "表面张力"
-            apply_action = menu.addAction(f"将此{label}（{value_text}）应用到全部样品")
+            label = tr("接触角") if column == ANGLE_COLUMN else tr("表面张力")
+            apply_action = menu.addAction(tr("将此{0}（{1}）应用到全部样品", label, value_text))
             menu.addSeparator()
 
-        delete_text = "删除" if len(selected_rows) <= 1 else f"删除选中 {len(selected_rows)} 个样品"
+        delete_text = tr("删除") if len(selected_rows) <= 1 else tr("删除选中 {0} 个样品", len(selected_rows))
         delete_action = menu.addAction(delete_text)
         menu.addSeparator()
-        excel_action = menu.addAction("导出选中样品 Excel…")
-        pdf_action = menu.addAction("导出选中样品 PDF…")
+        excel_action = menu.addAction(tr("导出选中样品 Excel…"))
+        pdf_action = menu.addAction(tr("导出选中样品 PDF…"))
         menu.addSeparator()
-        clear_action = menu.addAction("清空列表")
+        clear_action = menu.addAction(tr("清空列表"))
         global_position = self.sample_list.viewport().mapToGlobal(position)
         selected_action = menu.exec_(global_position) if hasattr(menu, "exec_") else menu.exec(global_position)
         if apply_action is not None and selected_action == apply_action:
@@ -2891,7 +2981,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def clear_sample_list(self) -> None:
         self.delete_samples(range(len(self.results)))
-        self.statusBar().showMessage("已清空列表", 3000)
+        self.statusBar().showMessage(tr("已清空列表"), 3000)
 
     def _selected_sample_rows(self) -> list[int]:
         rows = sorted({index.row() for index in self.sample_list.selectionModel().selectedRows()})
@@ -2912,6 +3002,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self._remove_region()
         for index in reversed(rows):
             self.pore_structure_options.pop(id(self.results[index]), None)
+            self.distribution_branches.pop(id(self.results[index]), None)
             del self.results[index]
             del self.visible_results[index]
             if index < len(self.sample_colors):
@@ -2920,6 +3011,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if not self.results:
             self.sample_colors = list(DEFAULT_COLORS)
             self.pore_structure_options.clear()
+            self.distribution_branches.clear()
             # A new batch starts from the whole run, not from the previous batch's selection.
             self.cavity_page.range = None
             self.rock_core_page.ranges.clear()
@@ -2930,7 +3022,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
         self.active_index = target_index
         self.result = self.results[target_index] if self.results else None
-        self.setWindowTitle(APP_TITLE)
+        self.setWindowTitle(app_title())
 
         self._build_metric_tabs()
         if self.results:
@@ -2985,7 +3077,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
         test_time_item = QtWidgets.QTableWidgetItem(self._test_time_text(result))
         test_time_item.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
-        test_time_item.setToolTip("来自 SMP 创建时间的测试时间")
+        test_time_item.setToolTip(tr("来自文件记录的测试时间"))
         test_time_item.setForeground(QtGui.QBrush(QtGui.QColor("#111827")))
         self.sample_list.setItem(index, TEST_TIME_COLUMN, test_time_item)
 
@@ -3030,7 +3122,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _make_metric_table(self) -> QtWidgets.QTableWidget:
         table = QtWidgets.QTableWidget(0, 2)
-        table.setHorizontalHeaderLabels(["参数", "数值"])
+        table.setHorizontalHeaderLabels([tr("参数"), tr("数值")])
         table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
         table.verticalHeader().setVisible(False)
@@ -3052,13 +3144,13 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _make_pore_structure_summary_table(self) -> QtWidgets.QTableWidget:
         return self._make_sample_result_table(
-            PORE_HEADERS, self._sort_pore_structure_summary, "孔结构",
-            widths=(120, 160, 140, 140, 126, 130, 118, 126, 96, 90),
+            PORE_HEADERS, self._sort_pore_structure_summary, tr("孔结构"),
+            widths=(120, 160, 140, 140, 126, 130, 118, 126, 96, 90, 150, 130, 140),
         )
 
     def _make_sample_result_table(self, headers, sort_slot, copy_name: str, widths=()) -> QtWidgets.QTableWidget:
         """One row (or column) per sample, a frozen first column, copyable cells."""
-        headers = list(headers)
+        headers = [tr(header) for header in headers]
         table = FrozenFirstColumnTableWidget(0, len(headers))
         table.copy_name = copy_name
         table.setHorizontalHeaderLabels(headers)
@@ -3123,7 +3215,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.analysis_sort_column = int(column)
             self.analysis_sort_ascending = True
         values = {
-            id(result): analysis_values(result, self.segment_metrics.get(id(result)))[column - 1][0]
+            id(result): analysis_values(result, self.segment_metrics.get(id(result)), self._entered_skeletal_density(result))[column - 1][0]
             for result in self.results
         }
         self._sort_samples(lambda result: values.get(id(result), float("nan")), self.analysis_sort_ascending)
@@ -3144,6 +3236,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             7: "conductivity_formation_factor",
             8: "tortuosity_factor",
             9: "tortuosity",
+            10: "interparticle_pressure_limit_psia",
+            11: "interparticle_porosity_percent",
+            12: "intraparticle_porosity_percent",
         }
         calculated_attribute = {1: "total_pore_area", 2: "bulk_density", 3: "apparent_density"}.get(column)
         if calculated_attribute is not None:
@@ -3189,7 +3284,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             QMenu::item:selected { background: #e0ecff; }
             QMenu::indicator { width: 0; height: 0; }
         """)
-        action = menu.addAction("复制")
+        action = menu.addAction(tr("复制"))
         global_position = table.viewport().mapToGlobal(position)
         chosen = menu.exec_(global_position) if hasattr(menu, "exec_") else menu.exec(global_position)
         if chosen == action:
@@ -3215,8 +3310,228 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 values.append(item.text() if item is not None and included else "")
             lines.append("\t".join(values))
         QtWidgets.QApplication.clipboard().setText("\n".join(lines))
-        name = getattr(table, "copy_name", "孔结构")
-        self.statusBar().showMessage(f"已复制所选{name}数据（含列名和样品名）", 2200)
+        name = getattr(table, "copy_name", tr("孔结构"))
+        self.statusBar().showMessage(tr("已复制所选{0}数据（含列名和样品名）", name), 2200)
+
+    # ------------------------------------------------------------------
+    # 孔径分布：分支与显示模式
+    # ------------------------------------------------------------------
+    def _build_distribution_upper(self) -> QtWidgets.QWidget:
+        """The distribution plot with its option bar on the left, like the pore-structure page."""
+        panel = QtWidgets.QWidget()
+        panel.setMinimumWidth(220)
+        panel.setMaximumWidth(290)
+        self.distribution_option_panel = panel
+        panel_layout = QtWidgets.QVBoxLayout(panel)
+        panel_layout.setContentsMargins(10, 10, 10, 10)
+        panel_layout.setSpacing(8)
+
+        branch_group = QtWidgets.QGroupBox(tr("显示曲线"))
+        branch_layout = QtWidgets.QVBoxLayout(branch_group)
+        self.distribution_intrusion_check = QtWidgets.QCheckBox(tr("进汞"))
+        self.distribution_extrusion_check = QtWidgets.QCheckBox(tr("退汞"))
+        self.distribution_intrusion_check.setChecked(True)
+        self.distribution_intrusion_check.setToolTip(tr("显示当前样品进汞段的孔径分布（实线、圆点）。"))
+        self.distribution_extrusion_check.setToolTip(
+            tr("显示当前样品退汞段的孔径分布（虚线、三角）；没有退汞数据的样品不会画出曲线。"))
+        for check in (self.distribution_intrusion_check, self.distribution_extrusion_check):
+            check.stateChanged.connect(self._on_distribution_branch_changed)
+            branch_layout.addWidget(check)
+        panel_layout.addWidget(branch_group)
+
+        display_group = QtWidgets.QGroupBox(tr("显示模式"))
+        display_layout = QtWidgets.QFormLayout(display_group)
+        self.distribution_y_combo = QtWidgets.QComboBox()
+        for key, label in DISTRIBUTION_Y_MODES.items():
+            self.distribution_y_combo.addItem(tr(label), key)
+        self.distribution_y_combo.setToolTip(tr("切换孔径分布图的纵坐标：dV/dlogD、dV/dD 或 dV/dP。"))
+        self.distribution_x_combo = QtWidgets.QComboBox()
+        for key, label in DISTRIBUTION_X_MODES.items():
+            self.distribution_x_combo.addItem(tr(label), key)
+        self.distribution_x_combo.setToolTip(
+            tr("切换孔径分布图的横坐标。按压力显示时，蓝色选区只在下方的压力 - 累计孔体积图上显示。"))
+        for combo in (self.distribution_y_combo, self.distribution_x_combo):
+            combo.currentIndexChanged.connect(self._on_distribution_display_mode_changed)
+        display_layout.addRow(tr("纵坐标"), self.distribution_y_combo)
+        display_layout.addRow(tr("横坐标"), self.distribution_x_combo)
+        panel_layout.addWidget(display_group)
+
+        smoothing_group = QtWidgets.QGroupBox(tr("平滑方式"))
+        smoothing_layout = QtWidgets.QVBoxLayout(smoothing_group)
+        self.prm_smoothing_combo = QtWidgets.QComboBox()
+        for key, label in PRM_SMOOTHING_MODES.items():
+            self.prm_smoothing_combo.addItem(tr(label), key)
+        self.prm_smoothing_combo.setToolTip(
+            tr("当前样品的平滑方式。SMP 文件固定使用 MicroActive 平滑；康塔 PRM 文件默认使用 "
+            "PoroWin 11 点滑动平均，可在这里切换。\n"
+            "MicroActive 平滑：与 SMP 样品同一算法，便于互相比较。\n"
+            "PoroWin 11 点滑动平均：压力、累计体积和孔径分布都按康塔 PoroWin 的方法计算，"
+            "结果与康塔软件一致；数据表、选区孔容和孔结构结果随之变化。"))
+        self.prm_smoothing_combo.currentIndexChanged.connect(self._on_prm_smoothing_changed)
+        smoothing_layout.addWidget(self.prm_smoothing_combo)
+        panel_layout.addWidget(smoothing_group)
+
+        self.distribution_default_button = QtWidgets.QPushButton(tr("默认"))
+        self.distribution_default_button.setToolTip(tr("当前样品恢复为只显示进汞曲线，平滑方式恢复为该文件格式的默认值"))
+        self.distribution_default_button.clicked.connect(self.reset_distribution_branches)
+        self.distribution_apply_all_button = QtWidgets.QPushButton(tr("全部应用"))
+        self.distribution_apply_all_button.setToolTip(tr("把当前样品的进汞/退汞勾选应用到所有样品；当前样品是 PRM 文件时，它的平滑方式也应用到所有 PRM 样品"))
+        self.distribution_apply_all_button.clicked.connect(self.apply_distribution_branches_to_all)
+        self.distribution_all_default_button = QtWidgets.QPushButton(tr("全部默认"))
+        self.distribution_all_default_button.setToolTip(tr("所有样品恢复为只显示进汞曲线，平滑方式恢复为各自文件格式的默认值"))
+        self.distribution_all_default_button.clicked.connect(self.reset_all_distribution_branches)
+        button_row = QtWidgets.QHBoxLayout()
+        button_row.setContentsMargins(0, 0, 0, 0)
+        button_row.setSpacing(6)
+        for button in (self.distribution_default_button, self.distribution_apply_all_button,
+                       self.distribution_all_default_button):
+            button.setMinimumWidth(0)
+            button_row.addWidget(button)
+        panel_layout.addLayout(button_row)
+        panel_layout.addStretch(1)
+
+        upper = QtWidgets.QWidget()
+        upper_layout = QtWidgets.QHBoxLayout(upper)
+        upper_layout.setContentsMargins(0, 0, 0, 0)
+        upper_layout.setSpacing(0)
+        upper_layout.addWidget(panel)
+        self.distribution_option_toggle = QtWidgets.QToolButton()
+        self.distribution_option_toggle.setText("◀")
+        self.distribution_option_toggle.setFixedWidth(22)
+        self.distribution_option_toggle.setToolTip(tr("隐藏选项栏"))
+        self.distribution_option_toggle.clicked.connect(self._toggle_distribution_option_panel)
+        upper_layout.addWidget(self.distribution_option_toggle, 0, QtCore.Qt.AlignTop)
+        upper_layout.addWidget(self.distribution_plot, 1)
+        return upper
+
+    def _toggle_distribution_option_panel(self) -> None:
+        visible = not self.distribution_option_panel.isVisible()
+        self.distribution_option_panel.setVisible(visible)
+        self.distribution_option_toggle.setText("◀" if visible else "▶")
+        self.distribution_option_toggle.setToolTip(tr("隐藏选项栏") if visible else tr("显示选项栏"))
+
+    def _distribution_branches_for(self, result) -> tuple[bool, bool]:
+        return self.distribution_branches.get(id(result), (True, False))
+
+    def _plot_distribution(self) -> None:
+        self.distribution_curve_data = plot_distribution_multi(
+            self.distribution_plot,
+            self.results,
+            self.visible_results,
+            self.sample_colors,
+            branches=[self._distribution_branches_for(result) for result in self.results],
+            y_mode=self.distribution_y_mode,
+            x_mode=self.distribution_x_mode,
+        )
+
+    def _redraw_distribution(self) -> None:
+        """Redraw only the distribution plot and put the selection back on it."""
+        self._remove_distribution_selection_items()
+        self._plot_distribution()
+        if self.results:
+            self._add_distribution_selection_items()
+        self._apply_active_sample_curve_selection()
+        self.update_metrics()
+
+    def _load_distribution_controls(self) -> None:
+        result = self.results[self.active_index] if 0 <= self.active_index < len(self.results) else None
+        intrusion, extrusion = self._distribution_branches_for(result) if result is not None else (True, False)
+        self._updating_distribution_controls = True
+        try:
+            self.distribution_intrusion_check.setChecked(intrusion)
+            self.distribution_extrusion_check.setChecked(extrusion)
+        finally:
+            self._updating_distribution_controls = False
+        self._load_prm_smoothing_control(result)
+
+    @staticmethod
+    def _is_prm(result) -> bool:
+        return getattr(getattr(result, "raw_smp", None), "source_format", "") == "prm"
+
+    def _load_prm_smoothing_control(self, result) -> None:
+        """Show the active sample's smoothing; an SMP sample is MicroActive with PoroWin greyed out."""
+        combo = self.prm_smoothing_combo
+        is_prm = self._is_prm(result)
+        combo.model().item(combo.findData("porowin")).setEnabled(is_prm or result is None)
+        combo.blockSignals(True)
+        combo.setCurrentIndex(combo.findData(result.raw_smp.derivative_smoothing if is_prm else "microactive"))
+        combo.blockSignals(False)
+
+    def _set_prm_smoothing(self, indexes, mode: str) -> None:
+        """Recalculate the PRM samples among ``indexes`` whose smoothing differs from ``mode``."""
+        failures = []
+        changed = 0
+        for index in indexes:
+            result = self.results[index]
+            raw = result.raw_smp
+            if not self._is_prm(result) or raw.derivative_smoothing == mode:
+                continue
+            previous = raw.derivative_smoothing
+            raw.derivative_smoothing = mode
+            try:
+                updated = self._calculate_sample_with_parameters(
+                    index,
+                    float(result.metadata.get("adv_contact_angle_deg")),
+                    float(result.metadata.get("surface_tension_dynes_cm")),
+                )
+            except Exception as exc:
+                raw.derivative_smoothing = previous
+                failures.append(f"{result.sample_name}: {exc}")
+                continue
+            self._replace_sample_result(index, updated)
+            changed += 1
+        if changed:
+            self._refresh_visibility_dependent_ui()
+        self._load_distribution_controls()
+        if failures:
+            self.statusBar().showMessage(tr("部分 PRM 样品未能重新计算：") + tr("；").join(failures), 8000)
+        elif changed:
+            self.statusBar().showMessage(
+                tr("平滑方式：{0}（{1} 个 PRM 样品）", tr(PRM_SMOOTHING_MODES[mode]), changed), 5000)
+
+    def _set_distribution_branches(self, results, branches: tuple[bool, bool]) -> None:
+        for result in results:
+            if branches == (True, False):
+                self.distribution_branches.pop(id(result), None)
+            else:
+                self.distribution_branches[id(result)] = branches
+        self._load_distribution_controls()
+        self._redraw_distribution()
+
+    def _on_distribution_branch_changed(self, _state=None) -> None:
+        if self._updating_distribution_controls or not (0 <= self.active_index < len(self.results)):
+            return
+        self._set_distribution_branches(
+            [self.results[self.active_index]],
+            (self.distribution_intrusion_check.isChecked(), self.distribution_extrusion_check.isChecked()),
+        )
+
+    def reset_distribution_branches(self) -> None:
+        if 0 <= self.active_index < len(self.results):
+            self._set_prm_smoothing([self.active_index], "porowin")
+            self._set_distribution_branches([self.results[self.active_index]], (True, False))
+
+    def apply_distribution_branches_to_all(self) -> None:
+        if 0 <= self.active_index < len(self.results):
+            active = self.results[self.active_index]
+            if self._is_prm(active):       # an SMP sample has no smoothing choice to hand on
+                self._set_prm_smoothing(range(len(self.results)), active.raw_smp.derivative_smoothing)
+            self._set_distribution_branches(
+                self.results, self._distribution_branches_for(self.results[self.active_index]))
+
+    def reset_all_distribution_branches(self) -> None:
+        self._set_prm_smoothing(range(len(self.results)), "porowin")
+        self._set_distribution_branches(self.results, (True, False))
+
+    def _on_distribution_display_mode_changed(self, _index=None) -> None:
+        self.distribution_y_mode = self.distribution_y_combo.currentData() or "log"
+        self.distribution_x_mode = self.distribution_x_combo.currentData() or "diameter"
+        self._redraw_distribution()
+
+    def _on_prm_smoothing_changed(self, _index=None) -> None:
+        """The smoothing choice belongs to the active sample (PRM only)."""
+        if 0 <= self.active_index < len(self.results):
+            self._set_prm_smoothing([self.active_index], self.prm_smoothing_combo.currentData() or "porowin")
 
     def _build_pore_structure_page(self) -> QtWidgets.QWidget:
         page = QtWidgets.QWidget()
@@ -3232,54 +3547,64 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         panel_layout.setContentsMargins(10, 10, 10, 10)
         panel_layout.setSpacing(8)
 
-        area_group = QtWidgets.QGroupBox("比表面积")
+        area_group = QtWidgets.QGroupBox(tr("比表面积"))
         area_layout = QtWidgets.QFormLayout(area_group)
         self.pore_surface_area_mode_combo = QtWidgets.QComboBox()
-        self.pore_surface_area_mode_combo.addItems(["BET 输入值", "压汞计算值"])
+        self.pore_surface_area_mode_combo.addItems([tr("BET 输入值"), tr("压汞计算值")])
         self.pore_surface_area_mode_combo.setCurrentIndex(1)
         self.pore_surface_area_mode_combo.setToolTip(
-            "BET 输入值来自气体吸附比表面积；压汞计算值来自圆柱孔模型。该面积主要影响曲折因子。"
+            tr("BET 输入值来自气体吸附比表面积；压汞计算值来自圆柱孔模型。该面积主要影响曲折因子。")
         )
         self.pore_surface_area_spin = self._pore_double_spin(0.0, 1.0e7, 4)
-        self.pore_surface_area_spin.setToolTip("输入样品的 BET 比表面积；官方界面截图中的示例为 500 m²/g。")
+        self.pore_surface_area_spin.setToolTip(tr("输入样品的 BET 比表面积；官方界面截图中的示例为 500 m²/g。"))
         self.pore_calculated_surface_area_edit = QtWidgets.QLineEdit("—")
         self.pore_calculated_surface_area_edit.setReadOnly(True)
-        self.pore_calculated_surface_area_edit.setToolTip("当前样品由压汞数据计算的比表面积。")
-        area_layout.addRow("来源", self.pore_surface_area_mode_combo)
+        self.pore_calculated_surface_area_edit.setToolTip(tr("当前样品由压汞数据计算的比表面积。"))
+        area_layout.addRow(tr("来源"), self.pore_surface_area_mode_combo)
         area_layout.addRow("BET", self._pore_input_with_unit(self.pore_surface_area_spin, "m²/g"))
-        area_layout.addRow("压汞", self._pore_input_with_unit(self.pore_calculated_surface_area_edit, "m²/g"))
+        area_layout.addRow(tr("压汞"), self._pore_input_with_unit(self.pore_calculated_surface_area_edit, "m²/g"))
         panel_layout.addWidget(area_group)
 
-        density_group = QtWidgets.QGroupBox("密度")
+        density_group = QtWidgets.QGroupBox(tr("密度"))
         density_layout = QtWidgets.QFormLayout(density_group)
-        self.pore_use_entered_density_check = QtWidgets.QCheckBox("使用输入密度")
-        self.pore_use_entered_density_check.setToolTip("不勾选时，体积密度和骨架密度由当前压汞数据计算。")
+        self.pore_use_entered_density_check = QtWidgets.QCheckBox(tr("使用输入密度"))
+        self.pore_use_entered_density_check.setToolTip(tr("不勾选时，体积密度和骨架密度由当前压汞数据计算。"))
         self.pore_bulk_density_spin = self._pore_double_spin(0.000001, 1000.0, 6)
         self.pore_skeletal_density_spin = self._pore_double_spin(0.000001, 1000.0, 6)
-        self.pore_bulk_density_spin.setToolTip("样品包络体积对应的体积密度，用于连通孔隙和渗透率计算。")
-        self.pore_skeletal_density_spin.setToolTip("扣除可进入孔体积后的骨架/真密度；随结果显示和导出。曲折度按原厂报告反推的公式计算，只用到体积密度。")
+        self.pore_bulk_density_spin.setToolTip(tr("样品包络体积对应的体积密度，用于连通孔隙和渗透率计算。"))
+        self.pore_skeletal_density_spin.setToolTip(tr("扣除可进入孔体积后的骨架/真密度；随结果显示和导出。曲折度按原厂报告反推的公式计算，只用到体积密度。"))
         density_layout.addRow(self.pore_use_entered_density_check)
-        density_layout.addRow("体积密度", self._pore_input_with_unit(self.pore_bulk_density_spin, "g/mL"))
-        density_layout.addRow("骨架密度", self._pore_input_with_unit(self.pore_skeletal_density_spin, "g/mL"))
+        density_layout.addRow(tr("体积密度"), self._pore_input_with_unit(self.pore_bulk_density_spin, "g/mL"))
+        density_layout.addRow(tr("骨架密度"), self._pore_input_with_unit(self.pore_skeletal_density_spin, "g/mL"))
         panel_layout.addWidget(density_group)
 
-        transport_group = QtWidgets.QGroupBox("传输参数")
+        transport_group = QtWidgets.QGroupBox(tr("传输参数"))
         transport_layout = QtWidgets.QFormLayout(transport_group)
-        self.pore_use_entered_conductivity_check = QtWidgets.QCheckBox("使用输入传导形成因子")
+        self.pore_use_entered_conductivity_check = QtWidgets.QCheckBox(tr("使用输入传导形成因子"))
         self.pore_use_entered_conductivity_check.setToolTip(
-            "勾选后直接用输入值计算渗透率；不勾选时由 Katz–Thompson 的最大传导长度计算。"
+            tr("勾选后直接用输入值计算渗透率；不勾选时由 Katz–Thompson 的最大传导长度计算。")
         )
         self.pore_conductivity_spin = self._pore_double_spin(0.0, 1.0e6, 6)
         self.pore_permeability_constant_spin = self._pore_double_spin(0.000000001, 1.0e6, 6)
         self.pore_shape_exponent_spin = self._pore_double_spin(-0.99, 100.0, 3)
-        self.pore_conductivity_spin.setToolTip("孔隙介质电导率与孔内流体电导率之比 σ/σ₀。")
-        self.pore_permeability_constant_spin.setToolTip("Katz–Thompson 常数 C，官方默认 1/226 ≈ 0.00442。")
-        self.pore_shape_exponent_spin.setToolTip("Carniglia 孔形指数 ε；圆柱孔默认取 1。")
+        self.pore_conductivity_spin.setToolTip(tr("孔隙介质电导率与孔内流体电导率之比 σ/σ₀。"))
+        self.pore_permeability_constant_spin.setToolTip(tr("Katz–Thompson 常数 C，官方默认 1/226 ≈ 0.00442。"))
+        self.pore_shape_exponent_spin.setToolTip(tr("Carniglia 孔形指数 ε；圆柱孔默认取 1。"))
         transport_layout.addRow(self.pore_use_entered_conductivity_check)
-        transport_layout.addRow("传导形成因子", self.pore_conductivity_spin)
-        transport_layout.addRow("渗透率常数", self.pore_permeability_constant_spin)
-        transport_layout.addRow("孔形指数", self.pore_shape_exponent_spin)
+        transport_layout.addRow(i18n.trc("sidebar", "传导形成因子"), self.pore_conductivity_spin)
+        transport_layout.addRow(tr("渗透率常数"), self.pore_permeability_constant_spin)
+        transport_layout.addRow(tr("孔形指数"), self.pore_shape_exponent_spin)
         panel_layout.addWidget(transport_group)
+
+        porosity_group = QtWidgets.QGroupBox(tr("孔隙率拆分"))
+        porosity_layout = QtWidgets.QFormLayout(porosity_group)
+        self.pore_interparticle_limit_spin = self._pore_double_spin(0.0001, 1.0e6, 2)
+        self.pore_interparticle_limit_spin.setToolTip(
+            tr("低于该压力的进汞量计为颗粒之间的空隙（粒间孔隙率），其余计为颗粒内部的孔（颗粒内孔隙率）；"
+            "两者都以体积密度对应的样品体积为基准，按整条进汞曲线计算，不随蓝色选区变化。默认 50 psia。")
+        )
+        porosity_layout.addRow(tr("填充压力界限"), self._pore_input_with_unit(self.pore_interparticle_limit_spin, "psia"))
+        panel_layout.addWidget(porosity_group)
         panel_layout.addStretch(1)
 
         upper = QtWidgets.QWidget()
@@ -3290,7 +3615,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.pore_parameter_toggle = QtWidgets.QToolButton()
         self.pore_parameter_toggle.setText("◀")
         self.pore_parameter_toggle.setFixedWidth(22)
-        self.pore_parameter_toggle.setToolTip("隐藏参数栏")
+        self.pore_parameter_toggle.setToolTip(tr("隐藏参数栏"))
         self.pore_parameter_toggle.clicked.connect(self._toggle_pore_parameter_panel)
         upper_layout.addWidget(self.pore_parameter_toggle, 0, QtCore.Qt.AlignTop)
         upper_layout.addWidget(self.pore_structure_percent_plot, 1)
@@ -3325,6 +3650,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.pore_conductivity_spin,
             self.pore_permeability_constant_spin,
             self.pore_shape_exponent_spin,
+            self.pore_interparticle_limit_spin,
         ):
             control.valueChanged.connect(self._on_pore_structure_controls_changed)
         self._update_pore_structure_control_states()
@@ -3363,7 +3689,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         visible = not self.pore_parameter_panel.isVisible()
         self.pore_parameter_panel.setVisible(visible)
         self.pore_parameter_toggle.setText("◀" if visible else "▶")
-        self.pore_parameter_toggle.setToolTip("隐藏参数栏" if visible else "显示参数栏")
+        self.pore_parameter_toggle.setToolTip(tr("隐藏参数栏") if visible else tr("显示参数栏"))
 
     def _show_empty_metric_table(self) -> None:
         table = self._make_metric_table()
@@ -3377,6 +3703,13 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             options = default_pore_structure_options(result)
             self.pore_structure_options[key] = options
         return options
+
+    def _entered_skeletal_density(self, result) -> float | None:
+        """The skeletal density typed on the pore-structure page, if it is in use."""
+        options = self.pore_structure_options.get(id(result))
+        if options is None or not options.use_entered_density or not options.skeletal_density_gmL:
+            return None
+        return float(options.skeletal_density_gmL)
 
     def _load_pore_structure_controls(self, index: int) -> None:
         if not (0 <= index < len(self.results)):
@@ -3402,6 +3735,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.pore_conductivity_spin.setValue(max(0.0, float(options.conductivity_formation_factor)))
             self.pore_permeability_constant_spin.setValue(max(1e-9, float(options.permeability_constant)))
             self.pore_shape_exponent_spin.setValue(float(options.pore_shape_exponent))
+            self.pore_interparticle_limit_spin.setValue(float(options.interparticle_pressure_limit_psia))
         finally:
             self._updating_pore_structure_controls = False
         self._update_pore_structure_control_states()
@@ -3445,6 +3779,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             conductivity_formation_factor=float(self.pore_conductivity_spin.value()),
             permeability_constant=float(self.pore_permeability_constant_spin.value()),
             pore_shape_exponent=float(self.pore_shape_exponent_spin.value()),
+            interparticle_pressure_limit_psia=float(self.pore_interparticle_limit_spin.value()),
             use_entered_threshold_pressure=False,
             threshold_pressure_psia=None,
         )
@@ -3463,6 +3798,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.update_metrics()
             self.update_mayer_stowe()
             self._load_pore_structure_controls(index)
+            self._load_distribution_controls()
             self.update_pore_structure()
             self._apply_active_sample_curve_selection()
             if self._core_is_open():
@@ -3606,7 +3942,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 self.sample_list.scrollToItem(item, QtWidgets.QAbstractItemView.PositionAtCenter)
         except Exception:
             pass
-        self.statusBar().showMessage(f"已切换到样品：{self._sample_row_label(self.results[int(row)])}", 2200)
+        self.statusBar().showMessage(tr("已切换到样品：{0}", self._sample_row_label(self.results[int(row)])), 2200)
 
     def _sample_hover_plots(self) -> tuple[object, ...]:
         return (
@@ -3765,7 +4101,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
         raw_smp = self.results[index].raw_smp
         if raw_smp is None:
-            raise ValueError("无法重新计算：原始 SMP 数据不可用。")
+            raise ValueError(tr("无法重新计算：原始数据不可用。"))
 
         theta_override = None if np.isclose(theta, raw_smp.adv_contact_angle_deg) else theta
         gamma_override = None if np.isclose(gamma, raw_smp.surface_tension_dynes_cm) else gamma
@@ -3783,6 +4119,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.results[index] = updated
         if previous_pore_options is not None:
             self.pore_structure_options[id(updated)] = previous_pore_options
+        previous_branches = self.distribution_branches.pop(id(previous_result), None)
+        if previous_branches is not None:
+            self.distribution_branches[id(updated)] = previous_branches
         if index == self.active_index:
             self.result = updated
 
@@ -3794,7 +4133,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             updated = self._calculate_sample_with_parameters(index, theta, gamma)
         except Exception as exc:
             self._restore_parameter_cells(index)
-            self.statusBar().showMessage(f"重新计算失败：{exc}", 5000)
+            self.statusBar().showMessage(tr("重新计算失败：{0}", exc), 5000)
             return
 
         self._replace_sample_result(index, updated)
@@ -3815,20 +4154,20 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 gamma = target_value if column == TENSION_COLUMN else float(result.metadata.get("surface_tension_dynes_cm"))
                 updated_results.append(self._calculate_sample_with_parameters(index, theta, gamma))
         except Exception as exc:
-            self.statusBar().showMessage(f"应用到全部样品失败：{exc}", 5000)
+            self.statusBar().showMessage(tr("应用到全部样品失败：{0}", exc), 5000)
             return
 
         for index, updated in enumerate(updated_results):
             self._replace_sample_result(index, updated)
             self._restore_parameter_cells(index)
         self._refresh_visibility_dependent_ui()
-        label = "接触角" if column == ANGLE_COLUMN else "表面张力"
-        self.statusBar().showMessage(f"已将{label}应用到全部 {len(updated_results)} 个样品。", 5000)
+        label = tr("接触角") if column == ANGLE_COLUMN else tr("表面张力")
+        self.statusBar().showMessage(tr("已将{0}应用到全部 {1} 个样品。", label, len(updated_results)), 5000)
 
     def _parameter_value_from_cell(self, row: int, column: int) -> float:
         item = self.sample_list.item(row, column)
         if item is None:
-            raise ValueError("缺少计算参数。")
+            raise ValueError(tr("缺少计算参数。"))
         return self._parse_parameter_text(item.text())
 
     @staticmethod
@@ -3846,18 +4185,18 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             .replace("dyne/cm", "")
         )
         if not normalized:
-            raise ValueError("计算参数不能为空。")
+            raise ValueError(tr("计算参数不能为空。"))
         try:
             return float(normalized)
         except ValueError as exc:
-            raise ValueError("计算参数必须是数字。") from exc
+            raise ValueError(tr("计算参数必须是数字。")) from exc
 
     @staticmethod
     def _validate_calculation_parameters(theta: float, gamma: float) -> None:
         if not 90.0 < theta < 180.0:
-            raise ValueError("进汞接触角必须在 90 到 180 度之间。")
+            raise ValueError(tr("进汞接触角必须在 90 到 180 度之间。"))
         if not 100.0 < gamma < 600.0:
-            raise ValueError("表面张力必须在 100 到 600 dynes/cm 之间。")
+            raise ValueError(tr("表面张力必须在 100 到 600 dynes/cm 之间。"))
 
     def _restore_parameter_cells(self, index: int) -> None:
         if not (0 <= index < len(self.results)):
@@ -4576,7 +4915,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         try:
             new_value = float(text.replace(",", ""))
         except ValueError:
-            self.statusBar().showMessage("压力边界必须是数字。", 4000)
+            self.statusBar().showMessage(tr("压力边界必须是数字。"), 4000)
             editor.selectAll()
             QtCore.QTimer.singleShot(0, lambda editor=editor: editor.setFocus(QtCore.Qt.OtherFocusReason))
             return
@@ -4585,13 +4924,13 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if endpoint_index == 0:
             new_value = max(lower_bound, min(float(new_value), values[1] - epsilon))
             if new_value >= values[1]:
-                self.statusBar().showMessage("左侧压力边界必须小于右侧边界。", 4000)
+                self.statusBar().showMessage(tr("左侧压力边界必须小于右侧边界。"), 4000)
                 return
             values[0] = new_value
         else:
             new_value = min(upper_bound, max(float(new_value), values[0] + epsilon))
             if new_value <= values[0]:
-                self.statusBar().showMessage("右侧压力边界必须大于左侧边界。", 4000)
+                self.statusBar().showMessage(tr("右侧压力边界必须大于左侧边界。"), 4000)
                 return
             values[1] = new_value
         self._hide_pressure_region_editor_for(mayer=mayer)
@@ -5059,7 +5398,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         try:
             new_value = float(text.replace(",", ""))
         except ValueError:
-            self.statusBar().showMessage("孔径边界必须是数字。", 4000)
+            self.statusBar().showMessage(tr("孔径边界必须是数字。"), 4000)
             editor.selectAll()
             QtCore.QTimer.singleShot(0, lambda editor=editor: editor.setFocus(QtCore.Qt.OtherFocusReason))
             return
@@ -5069,7 +5408,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if endpoint_index == 0:
             new_value = max(lower_bound, min(float(new_value), values[1] - epsilon))
             if new_value >= values[1]:
-                self.statusBar().showMessage("左侧孔径边界必须小于右侧边界。", 4000)
+                self.statusBar().showMessage(tr("左侧孔径边界必须小于右侧边界。"), 4000)
                 editor.selectAll()
                 QtCore.QTimer.singleShot(0, lambda editor=editor: editor.setFocus(QtCore.Qt.OtherFocusReason))
                 return
@@ -5077,7 +5416,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         else:
             new_value = min(upper_bound, max(float(new_value), values[0] + epsilon))
             if new_value <= values[0]:
-                self.statusBar().showMessage("右侧孔径边界必须大于左侧边界。", 4000)
+                self.statusBar().showMessage(tr("右侧孔径边界必须大于左侧边界。"), 4000)
                 editor.selectAll()
                 QtCore.QTimer.singleShot(0, lambda editor=editor: editor.setFocus(QtCore.Qt.OtherFocusReason))
                 return
@@ -5396,6 +5735,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _refresh_pore_structure_summary_table(self) -> None:
         self.pore_table_controller.refresh()
+        # The compressibility rows of the analysis table use the density entered here.
+        self.analysis_table_controller.refresh()
 
     # ------------------------------------------------------------------
     # 分形维数 (Fractal Dimension)
@@ -5415,8 +5756,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.fractal_summary_label.setTextFormat(QtCore.Qt.RichText)
         self.fractal_summary_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.fractal_summary_label.setWordWrap(True)
-        self.fractal_reset_ranges_button = QtWidgets.QPushButton("默认拟合区间")
-        self.fractal_reset_ranges_button.setToolTip("让当前样品的骨架形成区和逾渗区拟合区间恢复为跟随其数据范围的默认值。")
+        self.fractal_reset_ranges_button = QtWidgets.QPushButton(tr("默认拟合区间"))
+        self.fractal_reset_ranges_button.setToolTip(tr("让当前样品的骨架形成区和逾渗区拟合区间恢复为跟随其数据范围的默认值。"))
         self.fractal_reset_ranges_button.clicked.connect(self._reset_fractal_fit_ranges)
         header_layout.addWidget(self.fractal_summary_label, 1)
         header_layout.addWidget(self.fractal_reset_ranges_button, 0, QtCore.Qt.AlignTop)
@@ -5695,7 +6036,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if fit.is_valid:
             body = f"D = {fit.dimension:.3f}"
         elif np.isfinite(fit.lower):
-            body = "区间内数据点不足"
+            body = tr("区间内数据点不足")
         else:
             body = "—"
         return f'<span style="color:{color};font-weight:600;">■ {title}</span> {body}'
@@ -5706,12 +6047,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.fractal_summary_label.setText(active.warning if active is not None and active.warning else "—")
         else:
             parts = [
-                self._fractal_fit_text("骨架形成区", FRACTAL_BACKBONE_COLOR, active.backbone),
-                self._fractal_fit_text("逾渗区", FRACTAL_PERCOLATION_COLOR, active.percolation),
+                self._fractal_fit_text(tr("骨架形成区"), FRACTAL_BACKBONE_COLOR, active.backbone),
+                self._fractal_fit_text(tr("逾渗区"), FRACTAL_PERCOLATION_COLOR, active.percolation),
             ]
             if active.warning:
                 parts.append(active.warning)
-            self.fractal_summary_label.setText("　　".join(parts))
+            self.fractal_summary_label.setText("    ".join(parts))
         self.fractal_table_controller.refresh()
 
     def _clear_mayer_stowe(self) -> None:
@@ -5755,20 +6096,21 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                     self.selected_pore_volume_table.setItem(index, 1, item)
                 item.setText(f"{metrics.pore_volume:.6g}")
             summary_rows = [
-                ("文件", self._display_text(result.metadata.get("file_name"))),
-                ("样品名称", self._display_text(result.metadata.get("sample_name"))),
-                ("空白校正", result.metadata.get("blank_correction_label") or "无"),
-                ("测试人员", self._display_text(result.metadata.get("operator"))),
-                ("提交者", self._display_text(result.metadata.get("submitter"))),
-                ("测试时间", self._display_text(result.metadata.get("created"))),
-                ("测试仪器", self._display_text(result.metadata.get("instrument_name"))),
-                ("测试软件", self._software_display_text(result)),
+                (tr("文件"), self._display_text(result.metadata.get("file_name"))),
+                (tr("样品名称"), self._display_text(result.metadata.get("sample_name"))),
+                (tr("空白校正"), result.metadata.get("blank_correction_label") or tr("无")),
+                (tr("测试人员"), self._display_text(result.metadata.get("operator"))),
+                (tr("提交者"), self._display_text(result.metadata.get("submitter"))),
+                (tr("测试时间"), self._display_text(result.metadata.get("created"))),
+                (tr("测试仪器"), self._display_text(result.metadata.get("instrument_name"))),
+                (tr("测试软件"), self._software_display_text(result)),
                 (
-                    "膨胀计常数",
-                    f"{result.metadata.get('penetrometer_constant_uL_per_pF', 0.0):.6g} uL/pF",
+                    tr("膨胀计常数"),
+                    "—" if result.metadata.get("source_format") == "prm"
+                    else f"{result.metadata.get('penetrometer_constant_uL_per_pF', 0.0):.6g} uL/pF",
                 ),
-                ("样品质量", f"{result.metadata.get('sample_mass_g', 0.0):.6g} g"),
-                ("数据点数", str(result.data_point_count)),
+                (tr("样品质量"), f"{result.metadata.get('sample_mass_g', 0.0):.6g} g"),
+                (tr("数据点数"), str(result.data_point_count)),
             ]
             for row_index in range(table.rowCount()):
                 table.removeCellWidget(row_index, 1)
@@ -5778,23 +6120,23 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
                 table.setItem(row_index, 0, QtWidgets.QTableWidgetItem(name))
                 item = QtWidgets.QTableWidgetItem(value)
                 table.setItem(row_index, 1, item)
-                if name == "空白校正":
+                if name == tr("空白校正"):
                     table.setCellWidget(row_index, 1, self._make_blank_combo(index, result))
 
     def _make_blank_combo(self, index: int, result) -> QtWidgets.QComboBox:
         """空白校正下拉：无 / 文件内嵌空白 / 已选外部空白 / 选择空白文件…"""
         combo = QtWidgets.QComboBox()
         combo.setObjectName("blankCorrectionCombo")
-        combo.addItem("无", "none")
+        combo.addItem(tr("无"), "none")
         embedded = result.metadata.get("blank_embedded_label")
         if embedded:
-            combo.addItem(f"{embedded}（文件内嵌）", "file")
+            combo.addItem(tr("{0}（文件内嵌）", embedded), "file")
         source = result.metadata.get("blank_correction_source", "none")
         if source == "external":
-            combo.addItem(result.metadata.get("blank_correction_label") or "外部空白", "external")
-        combo.addItem("选择空白文件…", "browse")
+            combo.addItem(result.metadata.get("blank_correction_label") or tr("外部空白"), "external")
+        combo.addItem(tr("选择空白文件…"), "browse")
         combo.setCurrentIndex(max(combo.findData(source), 0))
-        combo.setToolTip("选择用于扣除的空白（背景）数据；默认采用文件测试时设置的空白。")
+        combo.setToolTip(tr("选择用于扣除的空白（背景）数据；默认采用文件测试时设置的空白。"))
         # activated fires only on user interaction. The handler rebuilds this
         # table (and this combo), so run it after the signal has returned.
         combo.activated.connect(
@@ -5804,7 +6146,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
 
     def _choose_blank_file(self, start_dir: str) -> str:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "选择空白校正文件", start_dir, "SMP 文件 (*.SMP *.smp)")
+            self, tr("选择空白校正文件"), start_dir, tr("压汞文件 (*.SMP *.smp *.PRM *.prm)"))
         return path
 
     def on_blank_correction_selected(self, index: int, kind: str) -> None:
@@ -5832,13 +6174,13 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         except Exception as exc:
             smp.blank_selection = previous
             self._refresh_visibility_dependent_ui()
-            self.statusBar().showMessage(f"空白校正未更改：{exc}", 8000)
+            self.statusBar().showMessage(tr("空白校正未更改：{0}", exc), 8000)
             return
         self._replace_sample_result(index, updated)
         self._restore_parameter_cells(index)
         self._refresh_visibility_dependent_ui()
         self.statusBar().showMessage(
-            f"空白校正：{updated.metadata.get('blank_correction_label') or '无'}", 5000)
+            tr("空白校正：{0}", updated.metadata.get('blank_correction_label') or tr('无')), 5000)
 
     @staticmethod
     def _summary_value_text(template: str, *values: float) -> str:
@@ -5849,7 +6191,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
     @staticmethod
     def _display_text(value) -> str:
         text = str(value or "").strip()
-        return text if text else "未记录"
+        return text if text else tr("未记录")
 
     @staticmethod
     def _format_parameter_value(value, suffix: str) -> str:
@@ -5885,7 +6227,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             return
 
         lo, hi = sorted((float(pressure_min), float(pressure_max)))
-        diameter_region = self._diameter_from_pressure_range(self.result, lo, hi)
+        # The blue range lives on a pore-size axis; against pressure the lower plot shows it.
+        diameter_region = (None if self.distribution_x_mode == "pressure"
+                           else self._diameter_from_pressure_range(self.result, lo, hi))
         if diameter_region is None:
             self._clear_distribution_selection_data()
             if self.distribution_region is not None:
@@ -5901,15 +6245,12 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         if self.distribution_region is not None:
             self._set_distribution_region(diameter_region[0], diameter_region[1], visible=True)
 
-        mask = (
-            np.isfinite(self.result.pressure)
-            & np.isfinite(self.result.diameter)
-            & (self.result.diameter > 0)
-            & np.isfinite(self.result.log_diff_intrusion)
-            & (self.result.is_extrusion < 0.5)
-            & (self.result.pressure >= lo)
-            & (self.result.pressure <= hi)
-        )
+        if not self._distribution_branches_for(self.result)[0]:
+            # Only the extrusion branch of this sample is drawn: nothing to highlight.
+            self._clear_distribution_selection_data()
+            return
+        branch_mask, values = distribution_values(self.result, self.distribution_y_mode)
+        mask = branch_mask & (self.result.pressure >= lo) & (self.result.pressure <= hi)
 
         curve_x, curve_y = self._selected_distribution_curve_from_full_curve(diameter_region[0], diameter_region[1])
         self.distribution_selected_curve.setData(curve_x, curve_y)
@@ -5920,7 +6261,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             return
 
         x_values = self.result.diameter[mask]
-        y_values = np.maximum(self.result.log_diff_intrusion[mask], 0.0)
+        y_values = values[mask]
         order = np.argsort(x_values)
         x_values = x_values[order]
         y_values = y_values[order]
