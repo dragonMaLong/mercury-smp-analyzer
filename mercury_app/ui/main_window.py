@@ -822,6 +822,18 @@ DEFAULT_PRESSURE_REGION = (2900.0, 9100.0)
 DEFAULT_MAYER_STOWE_PRESSURE_REGION = (400.0, 10000.0)
 
 
+class ParameterScrollArea(QtWidgets.QScrollArea):
+    """Let the form set the sidebar width, including space for vertical scrolling."""
+
+    def sizeHint(self) -> QtCore.QSize:
+        hint = super().sizeHint()
+        content = self.widget()
+        if content is not None:
+            width = content.sizeHint().width() + self.verticalScrollBar().sizeHint().width()
+            hint.setWidth(width + 2 * self.frameWidth())
+        return hint
+
+
 class ParameterSpinBoxDelegate(QtWidgets.QStyledItemDelegate):
     """Reliable numeric editor for the contact-angle and surface-tension cells."""
 
@@ -1621,9 +1633,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.setWindowTitle(app_title())
         self.resize(1200, 760)
 
-        open_button = QtWidgets.QPushButton(tr("导入文件"))
+        open_button = QtWidgets.QPushButton()
         open_button.clicked.connect(self.open_files)
-        export_button = QtWidgets.QPushButton(tr("导出文件"))
+        export_button = QtWidgets.QPushButton()
         export_button.clicked.connect(self.export_xls)
         self.settings_button = QtWidgets.QToolButton()
         self.settings_button.setIcon(make_gear_icon())
@@ -1642,11 +1654,11 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.update_available_button.setToolTip(tr("发现新版本，点击更新"))
         self.update_available_button.clicked.connect(self._show_pending_update_dialog)
         self.update_available_button.hide()
-        self.update_button = QtWidgets.QPushButton(tr("软件更新"))
+        self.update_button = QtWidgets.QPushButton()
         self.update_button.setToolTip(tr("联网检查 Gitee/GitHub 更新源中是否有新版"))
         self.update_button.clicked.connect(self.check_for_updates)
-        self._toolbar_buttons = [(button, 96) for button in (open_button, export_button, self.update_button)]
-        for button, _width in self._toolbar_buttons:
+        self._toolbar_buttons = (open_button, export_button, self.update_button)
+        for button in self._toolbar_buttons:
             button.setFixedHeight(32)
             button.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         self._fit_toolbar_buttons()
@@ -1894,8 +1906,6 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.sample_list.setColumnWidth(VISIBLE_COLUMN, 30)
         self.sample_list.setColumnWidth(FILE_COLUMN, 180)
         self.sample_list.setColumnWidth(TEST_TIME_COLUMN, 190)
-        self.sample_list.setColumnWidth(ANGLE_COLUMN, 104)
-        self.sample_list.setColumnWidth(TENSION_COLUMN, 104)
         self.sample_list.currentCellChanged.connect(self.on_active_cell_changed)
         self.sample_list.itemChanged.connect(self.on_sample_item_changed)
         self.sample_list.itemClicked.connect(self.on_sample_item_clicked)
@@ -1937,6 +1947,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             }
             """
         )
+        self._size_sample_parameter_columns()
         self.select_all_check.setParent(self.sample_list.frozen_header())
         self.select_all_check.show()
         self.angle_info_title = tr("进汞接触角/°")
@@ -2425,6 +2436,8 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         message = self.statusBar().currentMessage()
         retranslate_application(old, new)
         self._fit_toolbar_buttons()
+        self.pore_parameter_panel.updateGeometry()
+        self._size_sample_parameter_columns()
         # Texts built from data (table headers, result rows, plot titles and
         # legends) are rebuilt in the new language.
         self.setWindowTitle(app_title())
@@ -2441,9 +2454,10 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
             self.statusBar().clearMessage()
 
     def _fit_toolbar_buttons(self) -> None:
-        # The fixed width fits the Chinese labels; longer translations widen the button instead of clipping.
-        for button, width in self._toolbar_buttons:
-            button.setFixedWidth(max(width, button.fontMetrics().horizontalAdvance(button.text()) + 24))
+        labels = (i18n.trc("toolbar", "导入文件"), i18n.trc("toolbar", "导出文件"), i18n.trc("toolbar", "软件更新"))
+        for button, label in zip(self._toolbar_buttons, labels):
+            button.setText(label)
+            button.setFixedWidth(max(96, button.fontMetrics().horizontalAdvance(label) + 24))
 
     def show_app_settings(self) -> None:
         dialog = AppSettingsDialog(
@@ -2851,16 +2865,19 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.sample_list.resizeColumnToContents(FILE_COLUMN)
         self.sample_list.setColumnWidth(FILE_COLUMN, max(180, self.sample_list.columnWidth(FILE_COLUMN) + 18))
         self.sample_list.setColumnWidth(TEST_TIME_COLUMN, 190)
+        self._size_sample_parameter_columns()
+        self._position_header_controls()
+        self._queue_sample_column_fit()
+
+    def _size_sample_parameter_columns(self) -> None:
         header = self.sample_list.horizontalHeader()
         parameter_width = max(
             104,
-            *(max(header.sectionSizeHint(column), self.sample_list.sizeHintForColumn(column))
+            *(max(header.sectionSizeHint(column) + 8, self.sample_list.sizeHintForColumn(column))
               for column in (ANGLE_COLUMN, TENSION_COLUMN)),
         )
         self.sample_list.setColumnWidth(ANGLE_COLUMN, parameter_width)
         self.sample_list.setColumnWidth(TENSION_COLUMN, parameter_width)
-        self._position_header_controls()
-        self._queue_sample_column_fit()
 
     def _queue_sample_column_fit(self) -> None:
         if getattr(self, "_sample_column_fit_pending", False):
@@ -3320,7 +3337,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         """The distribution plot with its option bar on the left, like the pore-structure page."""
         panel = QtWidgets.QWidget()
         panel.setMinimumWidth(220)
-        panel.setMaximumWidth(290)
+        panel.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Preferred)
         self.distribution_option_panel = panel
         panel_layout = QtWidgets.QVBoxLayout(panel)
         panel_layout.setContentsMargins(10, 10, 10, 10)
@@ -3351,6 +3368,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         self.distribution_x_combo.setToolTip(
             tr("切换孔径分布图的横坐标。按压力显示时，蓝色选区只在下方的压力 - 累计孔体积图上显示。"))
         for combo in (self.distribution_y_combo, self.distribution_x_combo):
+            combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
             combo.currentIndexChanged.connect(self._on_distribution_display_mode_changed)
         display_layout.addRow(tr("纵坐标"), self.distribution_y_combo)
         display_layout.addRow(tr("横坐标"), self.distribution_x_combo)
@@ -3359,6 +3377,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         smoothing_group = QtWidgets.QGroupBox(tr("平滑方式"))
         smoothing_layout = QtWidgets.QVBoxLayout(smoothing_group)
         self.prm_smoothing_combo = QtWidgets.QComboBox()
+        self.prm_smoothing_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
         for key, label in PRM_SMOOTHING_MODES.items():
             self.prm_smoothing_combo.addItem(tr(label), key)
         self.prm_smoothing_combo.setToolTip(
@@ -3385,7 +3404,6 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         button_row.setSpacing(6)
         for button in (self.distribution_default_button, self.distribution_apply_all_button,
                        self.distribution_all_default_button):
-            button.setMinimumWidth(0)
             button_row.addWidget(button)
         panel_layout.addLayout(button_row)
         panel_layout.addStretch(1)
@@ -3540,9 +3558,11 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         page_layout.setSpacing(0)
 
         parameter_panel = QtWidgets.QWidget()
-        parameter_panel.setMinimumWidth(220)
-        parameter_panel.setMaximumWidth(290)
-        self.pore_parameter_panel = parameter_panel
+        self.pore_parameter_panel = ParameterScrollArea()
+        self.pore_parameter_panel.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.pore_parameter_panel.setWidgetResizable(True)
+        self.pore_parameter_panel.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Expanding)
+        self.pore_parameter_panel.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         panel_layout = QtWidgets.QVBoxLayout(parameter_panel)
         panel_layout.setContentsMargins(10, 10, 10, 10)
         panel_layout.setSpacing(8)
@@ -3605,13 +3625,17 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         )
         porosity_layout.addRow(tr("填充压力界限"), self._pore_input_with_unit(self.pore_interparticle_limit_spin, "psia"))
         panel_layout.addWidget(porosity_group)
+        for form in (area_layout, density_layout, transport_layout, porosity_layout):
+            form.setRowWrapPolicy(QtWidgets.QFormLayout.DontWrapRows)
+            form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         panel_layout.addStretch(1)
 
         upper = QtWidgets.QWidget()
         upper_layout = QtWidgets.QHBoxLayout(upper)
         upper_layout.setContentsMargins(0, 0, 0, 0)
         upper_layout.setSpacing(0)
-        upper_layout.addWidget(parameter_panel)
+        self.pore_parameter_panel.setWidget(parameter_panel)
+        upper_layout.addWidget(self.pore_parameter_panel)
         self.pore_parameter_toggle = QtWidgets.QToolButton()
         self.pore_parameter_toggle.setText("◀")
         self.pore_parameter_toggle.setFixedWidth(22)
@@ -3662,8 +3686,9 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         layout = QtWidgets.QHBoxLayout(field)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(5)
-        control.setMinimumWidth(0)
-        control.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        if isinstance(control, QtWidgets.QLineEdit):
+            control.setMinimumWidth(control.fontMetrics().horizontalAdvance("00000000.0000") + 12)
+        control.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         label = QtWidgets.QLabel(unit)
         label.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         layout.addWidget(control, 1)
@@ -3683,6 +3708,7 @@ class MainWindow(TelemetryUiMixin, QtWidgets.QMainWindow):
         spin.setKeyboardTracking(False)
         spin.setSuffix(suffix)
         spin.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
+        spin.setMinimumWidth(spin.sizeHint().width())
         return spin
 
     def _toggle_pore_parameter_panel(self) -> None:

@@ -104,7 +104,8 @@ def test_english_texts_map_back_to_one_chinese_source():
     # Switching back from English looks the source up by the English text.
     by_english: dict[str, list[str]] = {}
     for zh, en in catalogue().items():
-        by_english.setdefault(en, []).append(zh)
+        if not zh.startswith("toolbar" + i18n.CONTEXT_SEPARATOR):  # toolbar buttons retain their source keys
+            by_english.setdefault(en, []).append(zh)
     norm = lambda text: re.sub(r"\s", "", unicodedata.normalize("NFKC", text))
     # "入汞" is written only into exported files, which are never switched back.
     assert {en: zh for en, zh in by_english.items() if len({norm(z) for z in zh}) > 1} == {"Intrusion": ["入汞", "进汞"]}
@@ -207,6 +208,39 @@ def test_switch_translates_the_whole_window_without_restart(tmp_path):
     window.set_interface_language("zh")
     visit_every_page(window)
     assert sorted(set(visible_texts(window))) == chinese
+
+
+def test_compact_english_controls_fit_after_switch_and_restart(qt_runtime, request):
+    from mercury_app.ui.main_window import ANGLE_COLUMN, TENSION_COLUMN, MainWindow, QtCore, QtGui, QtWidgets
+
+    # Match the desktop entry point; the headless Qt fallback uses a different font.
+    previous_font = qt_runtime.font()
+    request.addfinalizer(lambda: qt_runtime.setFont(previous_font))
+    qt_runtime.setFont(QtGui.QFont("Microsoft YaHei UI", 9))
+    first = MainWindow()
+    first.set_interface_language("en")
+    for window in (first, MainWindow()):
+        window.setAttribute(QtCore.Qt.WA_DontShowOnScreen)
+        window.show()
+        qt_runtime.processEvents()
+        assert [button.text() for button in window._toolbar_buttons] == ["Import", "Export", "Update"]
+        header = window.sample_list.horizontalHeader()
+        for column in (ANGLE_COLUMN, TENSION_COLUMN):
+            assert header.sectionSize(column) >= header.sectionSizeHint(column)
+        for button, expected in ((window.distribution_apply_all_button, "Apply all"),
+                                 (window.distribution_all_default_button, "Reset all")):
+            assert button.text() == expected
+            assert button.width() >= button.sizeHint().width()
+        window.analysis_tabs.setCurrentIndex(2)
+        qt_runtime.processEvents()
+        panel = window.pore_parameter_panel
+        assert panel.viewport().width() >= panel.widget().sizeHint().width()
+        assert panel.horizontalScrollBar().maximum() == 0
+        for spin in panel.findChildren(QtWidgets.QDoubleSpinBox):
+            longest = max(spin.fontMetrics().horizontalAdvance(spin.textFromValue(value))
+                          for value in (spin.minimum(), spin.maximum()))
+            assert spin.lineEdit().width() >= longest + 4
+        window.close()
 
 
 def test_choice_is_saved_and_used_at_next_start(tmp_path):
