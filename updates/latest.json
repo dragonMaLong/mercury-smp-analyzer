@@ -1,39 +1,39 @@
 {
-  "version": "v1.1.9",
-  "release_name": "MIP综合分析-DragonScience v1.1.9",
-  "asset_name": "MIP-DragonScience-v1.1.9.exe",
-  "release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.1.9",
-  "download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe",
-  "github_release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.1.9",
-  "github_download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe",
-  "gitee_release_url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/tag/v1.1.9",
+  "version": "v1.2.0",
+  "release_name": "MIP综合分析-DragonScience v1.2.0",
+  "asset_name": "MIP-DragonScience-v1.2.0.exe",
+  "release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.2.0",
+  "download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.2.0/MIP-DragonScience-v1.2.0.exe",
+  "github_release_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/tag/v1.2.0",
+  "github_download_url": "https://github.com/dragonMaLong/mercury-smp-analyzer/releases/download/v1.2.0/MIP-DragonScience-v1.2.0.exe",
+  "gitee_release_url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/tag/v1.2.0",
   "gitee_download_parts": [
     {
-      "name": "MIP-DragonScience-v1.1.9.exe.part01",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part01",
-      "size": 23446806,
-      "sha256": "EF3B45D1A1C2FD358750FC75350E02F6B7B5C6780E2D8D88933E9C0B16A2CCC0"
+      "name": "MIP-DragonScience-v1.2.0.exe.part01",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.2.0/MIP-DragonScience-v1.2.0.exe.part01",
+      "size": 23251075,
+      "sha256": "4715A115C130294E0E9F5EAA36042F059DA40C032C2348F4FCB15F6915A960D2"
     },
     {
-      "name": "MIP-DragonScience-v1.1.9.exe.part02",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part02",
-      "size": 23446806,
-      "sha256": "384956261CBE6D7C12C7FE38C664D279EF62279F5D94C84B25791ACD6A7CC340"
+      "name": "MIP-DragonScience-v1.2.0.exe.part02",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.2.0/MIP-DragonScience-v1.2.0.exe.part02",
+      "size": 23251075,
+      "sha256": "FE99A55B403E89874C2E149244499FAE144C207BEAB780B8D3DF3F7D58AD7A48"
     },
     {
-      "name": "MIP-DragonScience-v1.1.9.exe.part03",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part03",
-      "size": 23446806,
-      "sha256": "4D739AEEE67D647428D644B64770C15F259EB69177025F423A244DBE2CF251A4"
+      "name": "MIP-DragonScience-v1.2.0.exe.part03",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.2.0/MIP-DragonScience-v1.2.0.exe.part03",
+      "size": 23251075,
+      "sha256": "43366A43D57CD0042422988369B5BF71F11EA48BFBFF107B9CCB722AF8D25E83"
     },
     {
-      "name": "MIP-DragonScience-v1.1.9.exe.part04",
-      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.1.9/MIP-DragonScience-v1.1.9.exe.part04",
-      "size": 23446803,
-      "sha256": "2EC55C6C845D3EC4A8B7D05ACBB93DCCB172531E9533D8EB5B758A4F090D415E"
+      "name": "MIP-DragonScience-v1.2.0.exe.part04",
+      "url": "https://gitee.com/dragonMalong/mercury-smp-analyzer/releases/download/v1.2.0/MIP-DragonScience-v1.2.0.exe.part04",
+      "size": 23251072,
+      "sha256": "B0C807606E1E81BC7C2051F81C0669BB067FAF18014D50B5970D5C52C9D8FF1B"
     }
   ],
-  "release_notes": "新增腔喉比标签页\n",
-  "published_at": "2026-12-08",
-  "sha256": "D5FA9F2434C7EF642434230DCD4918BD3B917D99F1954C68DF7B879780A20C03"
+  "release_notes": "支持英文界面，支持康塔PRM格式文件导入。\n",
+  "published_at": "2026-12-29",
+  "sha256": "A1C9BDB2932D86E8A741C1E279C7D21A6843E5E4575703C1D65008DA35DAD2D0"
 }
